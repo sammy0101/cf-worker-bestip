@@ -1,131 +1,5 @@
 # Complete Project Codebase
-Generated on: Sun Nov 29 15:36:36 UTC 2026
-
-## File: .github/workflows/deploy.yml
-````yml
-name: Deploy Worker
-
-on:
-  workflow_dispatch:  # 僅支援在 GitHub 網頁上手動點擊按鈕部署
-
-jobs:
-  deploy:
-    runs-on: ubuntu-latest
-    name: Deploy to Cloudflare
-    steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-
-      # 部署前：將 wrangler.toml 的 KV_ID_PLACEHOLDER 替換成 GitHub Secrets 的 KV ID
-      - name: Replace KV ID in wrangler.toml
-        run: |
-          sed -i 's/KV_ID_PLACEHOLDER/${{ secrets.CF_KV_ID }}/g' wrangler.toml
-
-      - name: Deploy Worker
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-
-````
-
-## File: .github/workflows/combine-code.yml
-````yml
-name: Generate All Codebase to MD
-
-on:
-  push:
-    branches:
-      - main
-    paths-ignore:
-      - 'combined_project_code.md' # 避免此檔案自身更新引發無限循環
-  workflow_dispatch: # 支援在 GitHub 網頁上手動觸發執行
-
-permissions:
-  contents: write
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Combine All Files into MD
-        run: |
-          OUT_FILE="combined_project_code.md"
-          echo "# Complete Project Codebase" > "$OUT_FILE"
-          echo "Generated on: $(date)" >> "$OUT_FILE"
-          echo "" >> "$OUT_FILE"
-
-          # 遍歷專案內的所有檔案，排除依賴、Git 歷史、打包產物及二進位檔案
-          find . -type f \
-            -not -path "*/node_modules/*" \
-            -not -path "*/.git/*" \
-            -not -path "*/dist/*" \
-            -not -name "package-lock.json" \
-            -not -name "yarn.lock" \
-            -not -name "pnpm-lock.yaml" \
-            -not -name "$OUT_FILE" \
-            -not -name "*.png" \
-            -not -name "*.jpg" \
-            -not -name "*.jpeg" \
-            -not -name "*.gif" \
-            -not -name "*.ico" \
-            -not -name "*.woff*" \
-            -not -name "*.ttf" | while read -r file; do
-              
-              # 取得相對路徑與副檔名
-              rel_path="${file#./}"
-              ext="${file##*.}"
-              
-              # 如果無副檔名，清除變數避免格式混亂
-              if [ "$ext" = "$rel_path" ]; then
-                ext=""
-              fi
-              
-              # 寫入檔案標題
-              echo "## File: $rel_path" >> "$OUT_FILE"
-              # 使用四個反單引號（````）包裹，防止內部程式碼的三個反單引號造成排版衝突
-              echo "\`\`\`\`$ext" >> "$OUT_FILE"
-              cat "$file" >> "$OUT_FILE"
-              echo "" >> "$OUT_FILE"
-              echo "\`\`\`\`" >> "$OUT_FILE"
-              echo "" >> "$OUT_FILE"
-          done
-
-      - name: Commit and Push changes
-        run: |
-          git config --local user.email "github-actions[bot]@users.noreply.github.com"
-          git config --local user.name "github-actions[bot]"
-          git add combined_project_code.md
-          
-          if git diff --staged --quiet; then
-            echo "No changes in codebase."
-          else
-            git commit -m "docs: auto-generate complete codebase [skip ci]"
-            git push origin main
-          fi
-
-````
-
-## File: wrangler.toml
-````toml
-name = "cf-worker-bestip"
-main = "src/index.js"
-compatibility_date = "2024-03-01"
-
-# KV 命名空間綁定
-[[kv_namespaces]]
-binding = "IP_STORAGE"
-id = "KV_ID_PLACEHOLDER"
-
-# ----------------- 每 6 小時定時觸發設定 -----------------
-[triggers]
-crons = ["0 */6 * * *"]  # 每 6 小時整點自動執行一次 (非常安全且節省額度的設定)
-
-````
+Generated on: Sun Nov 29 15:53:12 UTC 2026
 
 ## File: src/utils.js
 ````js
@@ -179,233 +53,6 @@ export function isIpInCidr(ip, cidr) {
 // 檢查 IP 是否屬於 Cloudflare 官方 IP 集
 export function isCloudflareIP(ip, cfCidrs) {
     return cfCidrs.some(cidr => isIpInCidr(ip, cidr));
-}
-
-````
-
-## File: src/index.js
-````js
-// src/index.js
-import { serveHTML } from './html.js';
-import { handleCORS, jsonResponse } from './utils.js';
-import { verifyAdmin, handleAdminLogin, handleAdminLogout, handleAdminStatus, handleAdminToken } from './auth.js';
-import { updateAllIPs, autoSpeedTestAndStore, handleSpeedTest, handleUploadResults, handleUploadBrowserResults, handleExtractSourceIPs, handleGetFastIPsText, handleGetBrowserIPsText, handleGetFastIPs, handleGetBrowserIPs, handleGetIPs, handleRawIPs, handleItdogData, handleUserIP, handleGetCidrSources, handleSaveCidrSources } from './ip.js';
-import { AUTO_TEST_MAX_IPS, SAFE_SUBREQUEST_LIMIT } from './config.js';
-
-export default {
-    async scheduled(event, env, ctx) {
-        ctx.waitUntil(handleScheduled(env));
-    },
-
-    async fetch(request, env, ctx) {
-        const url = new URL(request.url);
-        const path = url.pathname;
-        const hostname = url.hostname.toLowerCase();
-
-        if (!env.IP_STORAGE) return new Response('錯誤：KV 未綁定', { status: 500 });
-        if (request.method === 'OPTIONS') return handleCORS();
-
-        try {
-            if (hostname.startsWith('fast.') || hostname.startsWith('fast-')) return await handleGetFastIPsText(env, request);
-            if (hostname.startsWith('browser.') || hostname.startsWith('web.')) return await handleGetBrowserIPsText(env, request);
-            if (hostname.startsWith('all.') || hostname.startsWith('ips.') || hostname.startsWith('raw.')) return await handleGetIPs(env, request);
-
-            switch (path) {
-                case '/': return await serveHTML(env, request);
-                case '/update': if (request.method !== 'POST') return jsonResponse({ error: 'Method not allowed' }, 405); return await handleUpdate(env, request);
-                case '/extract-source-ips': if (request.method !== 'POST') return jsonResponse({ error: 'Method not allowed' }, 405); return await handleExtractSourceIPs(env, request);
-                case '/upload-results': if (request.method !== 'POST') return jsonResponse({ error: 'Method not allowed' }, 405); return await handleUploadResults(env, request);
-                case '/upload-browser-results': if (request.method !== 'POST') return jsonResponse({ error: 'Method not allowed' }, 405); return await handleUploadBrowserResults(env, request);
-                case '/ips': return await handleGetIPs(env, request);
-                case '/ip.txt': return await handleGetIPs(env, request);
-                case '/raw': return await handleRawIPs(env, request);
-                case '/fast-ips': return await handleGetFastIPs(env, request);
-                case '/fast-ips.txt': return await handleGetFastIPsText(env, request);
-                case '/browser-ips': return await handleGetBrowserIPs(env, request);
-                case '/browser-ips.txt': return await handleGetBrowserIPsText(env, request);
-                case '/speedtest': return await handleSpeedTest(request, env);
-                case '/itdog-data': return await handleItdogData(env, request);
-                case '/my-ip': return handleUserIP(request);
-                case '/admin-login': return await handleAdminLogin(request, env);
-                case '/admin-status': return await handleAdminStatus(env);
-                case '/admin-logout': return await handleAdminLogout(request, env);
-                case '/admin-token': return await handleAdminToken(request, env);
-
-                // 動態網址來源控制端點
-                case '/cidr-sources':
-                    if (request.method === 'POST') return await handleSaveCidrSources(env, request);
-                    return await handleGetCidrSources(env);
-
-                default: return jsonResponse({ error: 'Endpoint not found' }, 404);
-            }
-        } catch (error) {
-            return jsonResponse({ error: error.message }, 500);
-        }
-    }
-};
-
-function calcTestLimit(usedSubrequests) {
-    const remainingBudget = Math.max(0, SAFE_SUBREQUEST_LIMIT - usedSubrequests);
-    return Math.min(AUTO_TEST_MAX_IPS, remainingBudget);
-}
-
-async function handleScheduled(env) {
-    const { uniqueIPs, results, usedSubrequests } = await updateAllIPs(env);
-    await env.IP_STORAGE.put('cloudflare_ips', JSON.stringify({
-        ips: uniqueIPs,
-        lastUpdated: new Date().toISOString(),
-        count: uniqueIPs.length,
-        sources: results
-    }));
-    await autoSpeedTestAndStore(env, uniqueIPs, calcTestLimit(usedSubrequests));
-}
-
-// 退回只更新 IP 庫，不執行後端測速優選
-async function handleUpdate(env, request) {
-    if (!await verifyAdmin(request, env)) return jsonResponse({ error: '需要權限' }, 401);
-    const start = Date.now();
-    const { uniqueIPs, results } = await updateAllIPs(env);
-    await env.IP_STORAGE.put('cloudflare_ips', JSON.stringify({
-        ips: uniqueIPs,
-        lastUpdated: new Date().toISOString(),
-        count: uniqueIPs.length,
-        sources: results
-    }));
-
-    return jsonResponse({
-        success: true,
-        duration: (Date.now() - start) + 'ms',
-        totalIPs: uniqueIPs.length,
-        results: results
-    });
-}
-
-````
-
-## File: src/auth.js
-````js
-// src/auth.js
-import { jsonResponse } from './utils.js';
-
-export function generateToken() {
-    let r = '';
-    const c = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-    for (let i = 0; i < 32; i++) r += c.charAt(Math.floor(Math.random() * c.length));
-    return r;
-}
-
-export async function getTokenConfig(env) {
-    try {
-        return JSON.parse(await env.IP_STORAGE.get('token_config'));
-    } catch {
-        return null;
-    }
-}
-
-export async function verifyAdmin(request, env) {
-    if (!env.ADMIN_PASSWORD) return true;
-    try {
-        const authHeader = request.headers.get('Authorization');
-        if (authHeader && authHeader.startsWith('Bearer ')) {
-            if (await env.IP_STORAGE.get(`session_${authHeader.slice(7)}`)) return true;
-        }
-        const url = new URL(request.url);
-        if (url.searchParams.get('session') && await env.IP_STORAGE.get(`session_${url.searchParams.get('session')}`)) return true;
-
-        const tc = await getTokenConfig(env);
-        if (tc) {
-            if (!tc.neverExpire && new Date(tc.expires) < new Date()) return false;
-            const t = url.searchParams.get('token') || (authHeader && authHeader.startsWith('Token ') ? authHeader.slice(6) : null);
-            if (t && t === tc.token) {
-                tc.lastUsed = new Date().toISOString();
-                await env.IP_STORAGE.put('token_config', JSON.stringify(tc));
-                return true;
-            }
-        }
-        return false;
-    } catch {
-        return false;
-    }
-}
-
-export async function handleAdminLogin(request, env) {
-    if (request.method !== 'POST') return jsonResponse({ error: 'Method not allowed' }, 405);
-    try {
-        const { password } = await request.json();
-        if (!env.ADMIN_PASSWORD) return jsonResponse({ success: false, error: '未設置 ADMIN_PASSWORD' }, 400);
-        if (password === env.ADMIN_PASSWORD) {
-            let tokenConfig = await getTokenConfig(env);
-            if (!tokenConfig) {
-                tokenConfig = {
-                    token: generateToken(),
-                    expires: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
-                    createdAt: new Date().toISOString(),
-                    lastUsed: null
-                };
-                await env.IP_STORAGE.put('token_config', JSON.stringify(tokenConfig));
-            }
-            const sessionId = generateToken();
-            await env.IP_STORAGE.put(
-                `session_${sessionId}`,
-                JSON.stringify({ loggedIn: true, createdAt: new Date().toISOString() }),
-                { expirationTtl: 86400 }
-            );
-            return jsonResponse({ success: true, sessionId, tokenConfig, message: '登入成功' });
-        } else {
-            return jsonResponse({ success: false, error: '密碼錯誤' }, 401);
-        }
-    } catch (e) {
-        return jsonResponse({ error: e.message }, 500);
-    }
-}
-
-export async function handleAdminToken(request, env) {
-    if (!await verifyAdmin(request, env)) return jsonResponse({ error: '需要權限' }, 401);
-    if (request.method === 'GET') return jsonResponse({ tokenConfig: await getTokenConfig(env) });
-    if (request.method === 'POST') {
-        const { token, expiresDays, neverExpire } = await request.json();
-        const newToken = token ? String(token).trim() : generateToken();
-        const validDays = Number(expiresDays) > 0 ? Number(expiresDays) : 30;
-        const expiresDate = neverExpire
-            ? new Date(Date.now() + 100 * 365 * 24 * 60 * 60 * 1000).toISOString()
-            : new Date(Date.now() + validDays * 24 * 60 * 60 * 1000).toISOString();
-        const config = {
-            token: newToken,
-            expires: expiresDate,
-            createdAt: new Date().toISOString(),
-            lastUsed: null,
-            neverExpire: !!neverExpire
-        };
-        await env.IP_STORAGE.put('token_config', JSON.stringify(config));
-        return jsonResponse({ success: true, tokenConfig: config, message: 'Token更新成功' });
-    }
-    return jsonResponse({ error: 'Method not allowed' }, 405);
-}
-
-// 僅回傳布林狀態，絕不向未認證端點暴露 tokenConfig
-export async function handleAdminStatus(env) {
-    const tc = await getTokenConfig(env);
-    return jsonResponse({
-        hasAdminPassword: !!env.ADMIN_PASSWORD,
-        hasToken: !!tc
-    });
-}
-
-export async function handleAdminLogout(request, env) {
-    try {
-        const authHeader = request.headers.get('Authorization');
-        let sessionId = null;
-        if (authHeader && authHeader.startsWith('Bearer ')) {
-            sessionId = authHeader.slice(7);
-        } else {
-            const url = new URL(request.url);
-            sessionId = url.searchParams.get('session');
-        }
-        if (sessionId) {
-            await env.IP_STORAGE.delete(`session_${sessionId}`);
-        }
-    } catch {}
-    return jsonResponse({ success: true });
 }
 
 ````
@@ -1442,6 +1089,233 @@ export async function serveHTML(env, request) {
 
 ````
 
+## File: src/index.js
+````js
+// src/index.js
+import { serveHTML } from './html.js';
+import { handleCORS, jsonResponse } from './utils.js';
+import { verifyAdmin, handleAdminLogin, handleAdminLogout, handleAdminStatus, handleAdminToken } from './auth.js';
+import { updateAllIPs, autoSpeedTestAndStore, handleSpeedTest, handleUploadResults, handleUploadBrowserResults, handleExtractSourceIPs, handleGetFastIPsText, handleGetBrowserIPsText, handleGetFastIPs, handleGetBrowserIPs, handleGetIPs, handleRawIPs, handleItdogData, handleUserIP, handleGetCidrSources, handleSaveCidrSources } from './ip.js';
+import { AUTO_TEST_MAX_IPS, SAFE_SUBREQUEST_LIMIT } from './config.js';
+
+export default {
+    async scheduled(event, env, ctx) {
+        ctx.waitUntil(handleScheduled(env));
+    },
+
+    async fetch(request, env, ctx) {
+        const url = new URL(request.url);
+        const path = url.pathname;
+        const hostname = url.hostname.toLowerCase();
+
+        if (!env.IP_STORAGE) return new Response('錯誤：KV 未綁定', { status: 500 });
+        if (request.method === 'OPTIONS') return handleCORS();
+
+        try {
+            if (hostname.startsWith('fast.') || hostname.startsWith('fast-')) return await handleGetFastIPsText(env, request);
+            if (hostname.startsWith('browser.') || hostname.startsWith('web.')) return await handleGetBrowserIPsText(env, request);
+            if (hostname.startsWith('all.') || hostname.startsWith('ips.') || hostname.startsWith('raw.')) return await handleGetIPs(env, request);
+
+            switch (path) {
+                case '/': return await serveHTML(env, request);
+                case '/update': if (request.method !== 'POST') return jsonResponse({ error: 'Method not allowed' }, 405); return await handleUpdate(env, request);
+                case '/extract-source-ips': if (request.method !== 'POST') return jsonResponse({ error: 'Method not allowed' }, 405); return await handleExtractSourceIPs(env, request);
+                case '/upload-results': if (request.method !== 'POST') return jsonResponse({ error: 'Method not allowed' }, 405); return await handleUploadResults(env, request);
+                case '/upload-browser-results': if (request.method !== 'POST') return jsonResponse({ error: 'Method not allowed' }, 405); return await handleUploadBrowserResults(env, request);
+                case '/ips': return await handleGetIPs(env, request);
+                case '/ip.txt': return await handleGetIPs(env, request);
+                case '/raw': return await handleRawIPs(env, request);
+                case '/fast-ips': return await handleGetFastIPs(env, request);
+                case '/fast-ips.txt': return await handleGetFastIPsText(env, request);
+                case '/browser-ips': return await handleGetBrowserIPs(env, request);
+                case '/browser-ips.txt': return await handleGetBrowserIPsText(env, request);
+                case '/speedtest': return await handleSpeedTest(request, env);
+                case '/itdog-data': return await handleItdogData(env, request);
+                case '/my-ip': return handleUserIP(request);
+                case '/admin-login': return await handleAdminLogin(request, env);
+                case '/admin-status': return await handleAdminStatus(env);
+                case '/admin-logout': return await handleAdminLogout(request, env);
+                case '/admin-token': return await handleAdminToken(request, env);
+
+                // 動態網址來源控制端點
+                case '/cidr-sources':
+                    if (request.method === 'POST') return await handleSaveCidrSources(env, request);
+                    return await handleGetCidrSources(env);
+
+                default: return jsonResponse({ error: 'Endpoint not found' }, 404);
+            }
+        } catch (error) {
+            return jsonResponse({ error: error.message }, 500);
+        }
+    }
+};
+
+function calcTestLimit(usedSubrequests) {
+    const remainingBudget = Math.max(0, SAFE_SUBREQUEST_LIMIT - usedSubrequests);
+    return Math.min(AUTO_TEST_MAX_IPS, remainingBudget);
+}
+
+async function handleScheduled(env) {
+    const { uniqueIPs, results, usedSubrequests } = await updateAllIPs(env);
+    await env.IP_STORAGE.put('cloudflare_ips', JSON.stringify({
+        ips: uniqueIPs,
+        lastUpdated: new Date().toISOString(),
+        count: uniqueIPs.length,
+        sources: results
+    }));
+    await autoSpeedTestAndStore(env, uniqueIPs, calcTestLimit(usedSubrequests));
+}
+
+// 退回只更新 IP 庫，不執行後端測速優選
+async function handleUpdate(env, request) {
+    if (!await verifyAdmin(request, env)) return jsonResponse({ error: '需要權限' }, 401);
+    const start = Date.now();
+    const { uniqueIPs, results } = await updateAllIPs(env);
+    await env.IP_STORAGE.put('cloudflare_ips', JSON.stringify({
+        ips: uniqueIPs,
+        lastUpdated: new Date().toISOString(),
+        count: uniqueIPs.length,
+        sources: results
+    }));
+
+    return jsonResponse({
+        success: true,
+        duration: (Date.now() - start) + 'ms',
+        totalIPs: uniqueIPs.length,
+        results: results
+    });
+}
+
+````
+
+## File: src/auth.js
+````js
+// src/auth.js
+import { jsonResponse } from './utils.js';
+
+export function generateToken() {
+    let r = '';
+    const c = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+    for (let i = 0; i < 32; i++) r += c.charAt(Math.floor(Math.random() * c.length));
+    return r;
+}
+
+export async function getTokenConfig(env) {
+    try {
+        return JSON.parse(await env.IP_STORAGE.get('token_config'));
+    } catch {
+        return null;
+    }
+}
+
+export async function verifyAdmin(request, env) {
+    if (!env.ADMIN_PASSWORD) return true;
+    try {
+        const authHeader = request.headers.get('Authorization');
+        if (authHeader && authHeader.startsWith('Bearer ')) {
+            if (await env.IP_STORAGE.get(`session_${authHeader.slice(7)}`)) return true;
+        }
+        const url = new URL(request.url);
+        if (url.searchParams.get('session') && await env.IP_STORAGE.get(`session_${url.searchParams.get('session')}`)) return true;
+
+        const tc = await getTokenConfig(env);
+        if (tc) {
+            if (!tc.neverExpire && new Date(tc.expires) < new Date()) return false;
+            const t = url.searchParams.get('token') || (authHeader && authHeader.startsWith('Token ') ? authHeader.slice(6) : null);
+            if (t && t === tc.token) {
+                tc.lastUsed = new Date().toISOString();
+                await env.IP_STORAGE.put('token_config', JSON.stringify(tc));
+                return true;
+            }
+        }
+        return false;
+    } catch {
+        return false;
+    }
+}
+
+export async function handleAdminLogin(request, env) {
+    if (request.method !== 'POST') return jsonResponse({ error: 'Method not allowed' }, 405);
+    try {
+        const { password } = await request.json();
+        if (!env.ADMIN_PASSWORD) return jsonResponse({ success: false, error: '未設置 ADMIN_PASSWORD' }, 400);
+        if (password === env.ADMIN_PASSWORD) {
+            let tokenConfig = await getTokenConfig(env);
+            if (!tokenConfig) {
+                tokenConfig = {
+                    token: generateToken(),
+                    expires: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+                    createdAt: new Date().toISOString(),
+                    lastUsed: null
+                };
+                await env.IP_STORAGE.put('token_config', JSON.stringify(tokenConfig));
+            }
+            const sessionId = generateToken();
+            await env.IP_STORAGE.put(
+                `session_${sessionId}`,
+                JSON.stringify({ loggedIn: true, createdAt: new Date().toISOString() }),
+                { expirationTtl: 86400 }
+            );
+            return jsonResponse({ success: true, sessionId, tokenConfig, message: '登入成功' });
+        } else {
+            return jsonResponse({ success: false, error: '密碼錯誤' }, 401);
+        }
+    } catch (e) {
+        return jsonResponse({ error: e.message }, 500);
+    }
+}
+
+export async function handleAdminToken(request, env) {
+    if (!await verifyAdmin(request, env)) return jsonResponse({ error: '需要權限' }, 401);
+    if (request.method === 'GET') return jsonResponse({ tokenConfig: await getTokenConfig(env) });
+    if (request.method === 'POST') {
+        const { token, expiresDays, neverExpire } = await request.json();
+        const newToken = token ? String(token).trim() : generateToken();
+        const validDays = Number(expiresDays) > 0 ? Number(expiresDays) : 30;
+        const expiresDate = neverExpire
+            ? new Date(Date.now() + 100 * 365 * 24 * 60 * 60 * 1000).toISOString()
+            : new Date(Date.now() + validDays * 24 * 60 * 60 * 1000).toISOString();
+        const config = {
+            token: newToken,
+            expires: expiresDate,
+            createdAt: new Date().toISOString(),
+            lastUsed: null,
+            neverExpire: !!neverExpire
+        };
+        await env.IP_STORAGE.put('token_config', JSON.stringify(config));
+        return jsonResponse({ success: true, tokenConfig: config, message: 'Token更新成功' });
+    }
+    return jsonResponse({ error: 'Method not allowed' }, 405);
+}
+
+// 僅回傳布林狀態，絕不向未認證端點暴露 tokenConfig
+export async function handleAdminStatus(env) {
+    const tc = await getTokenConfig(env);
+    return jsonResponse({
+        hasAdminPassword: !!env.ADMIN_PASSWORD,
+        hasToken: !!tc
+    });
+}
+
+export async function handleAdminLogout(request, env) {
+    try {
+        const authHeader = request.headers.get('Authorization');
+        let sessionId = null;
+        if (authHeader && authHeader.startsWith('Bearer ')) {
+            sessionId = authHeader.slice(7);
+        } else {
+            const url = new URL(request.url);
+            sessionId = url.searchParams.get('session');
+        }
+        if (sessionId) {
+            await env.IP_STORAGE.delete(`session_${sessionId}`);
+        }
+    } catch {}
+    return jsonResponse({ success: true });
+}
+
+````
+
 ## File: src/config.js
 ````js
 // src/config.js
@@ -1880,36 +1754,39 @@ async function fetchURLWithTimeout(url) {
 
 ## File: README.md
 ````md
-# Cloudflare 優選 IP 測速平台
+# Cloudflare 優選 IP 測速平台 (V4.3.0)
 
-這是一個基於 Cloudflare Workers 運作的輕量化優選 IP 收集、測速與訂閱發佈平台。系統會定期從多個優良的第三方來源抓取 CIDR 網段，自動進行隨機抽樣、多執行緒測速、過濾，並保存最優質的節點 IP 提供下載。
-
-本專案採用**優雅的模組化架構**設計，並導入了**前端動態網址源管理**與**動態官方 IP 安全過濾防線**，確保所有匯出的 IP 皆 100% 屬於官方原生機房節點。
+這是一個基於 Cloudflare Workers 運作的輕量化優選 IP 收集、測速與訂閱發佈平台。系統會透過內建來源或自訂訂閱網址抓取 CIDR 網段與 IP，經由 Cloudflare 官方 IPv4 白名單過濾後寫入 KV，並同時提供**後端定時抽樣優選**與**前端本地優選（延遲＋下載頻寬雙階段測速）**兩套獨立訂閱結果。
 
 ---
 
 ## 🚀 一鍵部署 (One-Click Deploy)
 
-點選下方按鈕，即可直接將此專案發佈至您的 Cloudflare 帳戶中：
+點選下方按鈕，即可將此專案部署至您的 Cloudflare 帳戶：
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/sammy0101/cf-worker-bestip)
 
-> ⚠️ **一鍵部署後的重要提醒**：
-> 1. 部署完成後，請務必至 Cloudflare Workers 後台建立一個 **KV 命名空間**，命名為 `IP_STORAGE`，並綁定至您的 Worker。
-> 2. 請至 **「Settings」 (設定) -> 「Variables」 (變數)** 設定您的加密管理員密碼 `ADMIN_PASSWORD`。
+> ⚠️ **部署後必要設定**：
+> 1. 至 Cloudflare Workers 後台建立一個 **KV 命名空間**，將變數名稱（Binding）設定為 `IP_STORAGE`，並綁定至您的 Worker。
+> 2. 至 Worker 的 **「Settings（設定）」 -> 「Variables（變數）」** 新增環境變數 `ADMIN_PASSWORD`（建議點選 **Encrypt** 加密儲存）。
 
 ---
 
 ## 🌟 核心功能特色
 
-* ⚙️ **前端動態網址來源管理（KV 存儲）**：支援直接在前端控制面板點選「⚙️ 來源管理」彈窗。您可以像編輯筆記本一樣自由「增、刪、改」您的訂閱網址（每行一個），數據會即時儲存至您的 Cloudflare KV 資料庫。系統亦提供「一鍵載入系統預設」的功能。
-* 🛡️ **動態官方安全過濾（防範惡意 IP 注入）**：系統在抓取 IP 時，會**動態從 Cloudflare 官方 API** (`https://api.cloudflare.com/client/v4/ips`) 獲取最新的官方 IPv4 網段，自動剔除任何意外混入的第三方「反代 IP」或惡意監聽伺服器，確保連線隱私與傳輸安全。
-* 🔄 **純粹更新與獨立測速架構**：
-  * **🔄 立即更新庫**：僅從來源網址抓取與抽樣官方 IP 寫入 `cloudflare_ips`（完整 IP 庫），不執行測速，避免佔用定時測速額度。
-  * **💻 本地優選**：直接從 `⚙️ IP 來源網址` 分批抽取並通過官方白名單過濾的 IP，隨機抽樣最多 `BROWSER_TEST_MAX_IPS = 1000` 個節點在瀏覽器端並發延遲優選，挑出延遲最低前 20 名後接續執行 2MB 下載頻寬測速，結果獨立儲存至 `browser_fast_ips`。
-  * **⚡ 優選 IP 測速**：針對右側當前分頁（`後端優選` 或 `本地優選`）的前 20 個節點重新進行 2MB 下載頻寬測速並排序回存。
-  * **⏰ 後端定時排程（每 6 小時）**：自動更新完整庫並在安全子請求硬上限（`SAFE_SUBREQUEST_LIMIT = 45`）內抽樣測速寫入 `cloudflare_fast_ips`。
-* 📊 **雙欄式黃金分割工作台 (60/40 Split-Pane)**：左側為控制中心、支援端口與擬真終端控制台；右側為具備 `🚀 後端優選` / `💻 本地優選` 分頁切換的五欄對齊列表（機房、IP 位址、延遲、速度、操作）。
+* ⚙️ **前端動態網址來源管理（KV 存儲）**：點擊主控台 **「⚙️ 來源管理」** 即可線上增刪改訂閱網址（每行一個 URL，儲存於 KV 的 `cidr_source_urls`），亦支援一鍵載入 `src/config.js` 預設來源名單。
+* 🛡️ **動態官方 IP 安全過濾**：抓取來源時會即時請求 Cloudflare 官方 API（`https://api.cloudflare.com/client/v4/ips`；失敗時自動切換內建官方備用 CIDR 清單），透過無符號位元遮罩對齊比對（`isIpInCidr`），剔除第三方反代或非官方 IP。
+* 🔄 **職責分離的更新與雙軌優選流程**：
+  * **🔄 立即更新庫**：僅從來源網址抽取並驗證官方 IP 存入 `cloudflare_ips`（完整 IP 庫），不消耗測速 subrequest 額度。
+  * **💻 本地優選**：直接讀取 `⚙️ IP 來源網址` 名單，以每批 15 個網址呼叫後端分批抽取（單次請求遠低於 Cloudflare Free 方案 50 次 subrequest 上限），合併去重後隨機抽樣最多 `BROWSER_TEST_MAX_IPS = 1000` 個 IP；先於瀏覽器端並發測試延遲（每批 10 個），挑出延遲最低前 20 名後接續執行單節點 2MB 下載頻寬測速，依速度排序並獨立存入 KV 的 `browser_fast_ips`。
+  * **⚡ 優選 IP 測速**：針對右側列表目前所在分頁（`🚀 後端優選` 或 `💻 本地優選`）的節點重新執行 2MB 下載頻寬測速並排序同步至對應的 KV 鍵值。
+  * **⏰ 後端定時排程（每 6 小時）**：定時更新 `cloudflare_ips`，並依 `SAFE_SUBREQUEST_LIMIT = 45` 扣除來源抓取所耗請求後的剩餘預算，自動抽樣測速（最多 45 個）將前 20 名低延遲節點存入 `cloudflare_fast_ips`。
+* 📊 **雙欄式黃金分割工作台與分頁切換**：
+  * **左側主面板**：整合數據統計（IP 總數、香港時區更新時間、當前分頁優質 IP 數）、操作按鈕群、Runner Console 瀑布流日誌與 Cloudflare 支援端口參考（HTTP / HTTPS）。
+  * **右側側邊欄**：提供 `🚀 後端優選` 與 `💻 本地優選` 分頁切換，展示五欄對齊表格（機房、IP 位址、延遲、下載速度、複製按鈕）與一鍵複製全部功能。
+* 🔐 **安全存取與輸入防護**：
+  * 未通過 `verifyAdmin` 驗證前，首頁 HTML 不會載入或輸出任何 KV 數據與 `tokenConfig`；公開端點 `/admin-status` 僅回傳布林狀態（`hasAdminPassword`、`hasToken`）。
+  * `/speedtest` 強制驗證管理員權限、IPv4 格式與單次最大下載位元數上限（10MB），下載失敗回傳 `502` 以避免誤計頻寬。
 
 ---
 
@@ -1917,54 +1794,71 @@ async function fetchURLWithTimeout(url) {
 
 ```text
 你的專案目錄/
-├── wrangler.toml           # 專案設定檔 (含每 6 小時定時排程配置)
+├── wrangler.toml                 # Worker 名稱、KV 綁定與每 6 小時 Cron 排程設定
 ├── .github/
 │   └── workflows/
-│       └── deploy.yml      # GitHub Actions 手動部署腳本 (workflow_dispatch)
+│       ├── deploy.yml            # GitHub Actions 手動部署腳本 (workflow_dispatch)
+│       └── combine-code.yml      # 推送至 main 時自動彙整專案代碼至 combined_project_code.md
 └── src/
-    ├── config.js           # 靜態常數、預設訂閱優化源與機房代碼
-    ├── utils.js            # 基礎工具 (IP 轉換、CIDR 位元遮罩檢查、JSON 回應、CORS)
-    ├── auth.js             # 權限驗證、Session 登入、Token 生成
-    ├── ip.js               # IP 解析、動態安全校驗、分批來源抽取、前/後端測速 API、KV 動態來源管理
-    ├── html.js             # 前端 HTML 介面與 CSS 樣式
-    └── index.js            # 路由調度與排程入口
+    ├── config.js                 # 版本號 (V4.3.0)、測速上限常數、預設訂閱源與機房代碼表
+    ├── utils.js                  # IPv4 轉換、位元遮罩 CIDR 驗證、JSON 回應與 CORS 工具
+    ├── auth.js                   # Session 登入/登出、API Token 產生與權限驗證
+    ├── ip.js                     # 來源抓取、官方白名單過濾、分批抽取與前後端測速 API
+    ├── html.js                   # 前端控制台、分頁列表、本地優選流程與深色模式樣式
+    └── index.js                  # 子網域分流、HTTP 路由調度與 Cron 排程入口
 ```
 
 ---
 
-## 🌐 自訂子網域 API 串接與設定教學
+## 🌐 訂閱端點與自訂子網域 API 說明
 
-本系統支援透過不同的**子網域首碼（Subdomain Prefixes）**直接獲取對應的純文字 API 數據。
+### 1. 路徑端點總覽
 
-### ⚠️ 重要限制說明（為什麼預設的 `.workers.dev` 無法使用子網域？）
-Cloudflare 預設分配的 `xxx.workers.dev` 網域其 SSL 憑證僅支援單級子網域（`*.workers.dev`）。如果您嘗試存取 `fast.xxx.workers.dev`，會因為憑證不匹配與 DNS 無法解析而失敗。
-
-**若要使用子網域 API 功能，您必須綁定您自己的「自訂網域」（Custom Domain，例如 `yourdomain.com`）：**
-
-1. 登入 Cloudflare 後台，點選您的 Worker 專案（`cf-worker-bestip`）。
-2. 切換到 **「Settings」（設定）** -> **「Triggers」（觸發器）** 索引標籤。
-3. 找到 **「Custom Domains」（自訂網域）**，點選 **「Add Custom Domain」** 新增：
-   - `fast.yourdomain.com` (後端優選 IP 清單)
-   - `browser.yourdomain.com` (本地優選結果清單)
-   - `all.yourdomain.com` (完整 IP 庫)
-
-### 📊 子網域 API 連結對照表
-
-在主控台點選 **「🔌 複製 API 連結 ▼」**，系統會自動在最前方替換或補上對應的子網域（純主機名稱，不含 `https://`）：
-
-| 複製按鈕 | 自動生成之子網域 | 對應路徑端點 | 獲取數據內容 |
+| 路徑 | 方法 | 權限 | 說明 |
 | :--- | :--- | :--- | :--- |
-| **複製後端優選 API** | `fast.yourdomain.com` | `/fast-ips.txt` | 🚀 **後端自動優選 IP** (每 6 小時自動更新 / 可手動二次測速) |
-| **複製本地優選結果 API** | `browser.yourdomain.com` | `/browser-ips.txt` | 💻 **本地優選結果** (由前端「💻 本地優選」抽取來源測速後上傳) |
-| **複製完整 IP 庫 API** | `all.yourdomain.com` | `/ip.txt` | 📦 **完整備用 IP 庫** (經過官方白名單校驗的所有 IP) |
+| `/` | `GET` | 公開 / 登入後顯示儀表板 | 管理後台介面 |
+| `/fast-ips.txt` | `GET` | 公開 | 後端優選 IP 純文字訂閱（加上 `?format=ip` 僅輸出純 IP） |
+| `/browser-ips.txt` | `GET` | 公開 | 本地優選結果純文字訂閱（加上 `?format=ip` 僅輸出純 IP） |
+| `/ip.txt`、`/ips` | `GET` | 公開 | 完整官方 IP 庫純文字列表 |
+| `/fast-ips`、`/browser-ips`、`/raw` | `GET` | 公開 | 對應之 JSON 格式資料 |
+| `/itdog-data` | `GET` | 公開 | 回傳後端優選 IP 陣列（`{ ips: [...] }`） |
+| `/my-ip` | `GET` | 公開 | 回傳目前訪客 IP 與 Cloudflare 國家／城市／ASN／機房資訊 |
+| `/cidr-sources` | `GET` / `POST` | 讀取公開 / 修改需管理員 | 讀取或儲存動態來源網址清單 |
+| `/update` | `POST` | 需管理員 | 更新完整 IP 庫（`cloudflare_ips`） |
+| `/extract-source-ips` | `POST` | 需管理員 | 分批從指定來源網址抽取並驗證 Cloudflare 官方 IP |
+| `/speedtest` | `GET` | 需管理員 | 測試指定 IP 之延遲（`bytes<=1000`）或下載頻寬（`bytes>1000`） |
+| `/upload-results` | `POST` | 需管理員 | 更新後端優選結果至 `cloudflare_fast_ips` |
+| `/upload-browser-results` | `POST` | 需管理員 | 更新本地優選結果至 `browser_fast_ips` |
+| `/admin-login`、`/admin-logout` | `POST` | 公開 / Session | 管理員登入與登出 |
+| `/admin-status` | `GET` | 公開 | 回傳 `{ hasAdminPassword, hasToken }` |
+| `/admin-token` | `GET` / `POST` | 需管理員 | 檢視或更新 API Token 設定 |
+
+### 2. 自訂子網域 API 設定教學
+
+Cloudflare 預設分配的 `*.workers.dev` 憑證僅支援單層子網域，若需要使用子網域分流功能（例如 `fast.yourdomain.com`），請先將 Worker 綁定您的自訂網域：
+
+1. 登入 Cloudflare 後台，進入 Worker 專案頁面。
+2. 前往 **「Settings（設定）」 -> 「Triggers（觸發器）」 -> 「Custom Domains（自訂網域）」**。
+3. 新增以下自訂網域（依需求選擇）：
+   - `fast.yourdomain.com`（亦支援 `fast-*` 前綴）$\rightarrow$ 回傳後端優選純文字清單
+   - `browser.yourdomain.com`（亦支援 `web.*` 前綴）$\rightarrow$ 回傳本地優選純文字清單
+   - `all.yourdomain.com`（亦支援 `ips.*`、`raw.*` 前綴）$\rightarrow$ 回傳完整官方 IP 庫
+
+在主控台點擊 **「🔌 複製 API 連結 ▼」** 時，系統會自動替換或補上對應的子網域首碼並複製主機名稱（不含 `https://`）：
+
+| 複製按鈕 | 自動生成之子網域 | 對應路徑端點 | 數據來源（KV Key） |
+| :--- | :--- | :--- | :--- |
+| **🚀 複製後端優選 API** | `fast.yourdomain.com` | `/fast-ips.txt` | `cloudflare_fast_ips` |
+| **💻 複製本地優選結果 API** | `browser.yourdomain.com` | `/browser-ips.txt` | `browser_fast_ips` |
+| **📦 複製完整 IP 庫 API** | `all.yourdomain.com` | `/ip.txt` | `cloudflare_ips` |
 
 ---
 
 ## 🛠️ GitHub Actions 手動部署指南
 
-Wrangler（Cloudflare 官方編譯工具）會自動順著 `src/index.js` 的 `import` 宣告將所有拆分的檔案打包壓縮。本專案的 `.github/workflows/deploy.yml` 採用 **手動觸發（`workflow_dispatch`）**，避免每次推送文件或代碼時意外覆蓋線上 Worker。
+本專案的 `.github/workflows/deploy.yml` 採用**手動觸發（`workflow_dispatch`）**，避免日常推送文件或合併分支時誤觸線上部署。
 
-### 步驟 1：配置本地 `wrangler.toml`
+### 步驟 1：確認 `wrangler.toml`
 
 ```toml
 name = "cf-worker-bestip"
@@ -1981,10 +1875,113 @@ id = "KV_ID_PLACEHOLDER"
 crons = ["0 */6 * * *"]
 ```
 
-### 步驟 2：配置 GitHub Actions 工作流
-`.github/workflows/deploy.yml` 已設定為手動觸發：
+### 步驟 2：在 GitHub 設定 Actions Secrets
+前往 GitHub 專案的 **Settings -> Secrets and variables -> Actions**，新增以下三組 Secrets：
+1. `CLOUDFLARE_API_TOKEN`：具備 Cloudflare Workers 編輯與部署權限的 API Token。
+2. `CLOUDFLARE_ACCOUNT_ID`：您的 Cloudflare 帳戶 ID。
+3. `CF_KV_ID`：您建立的 `IP_STORAGE` KV 命名空間 ID（部署流程會自動替換 `wrangler.toml` 中的 `KV_ID_PLACEHOLDER`）。
 
-```yaml
+### 步驟 3：手動觸發部署
+前往 GitHub 專案頁面的 **Actions -> Deploy Worker -> Run workflow**，選擇分支後點擊執行即可部署至 Cloudflare。
+
+---
+
+## 🔒 敏感資料安全指引
+
+請勿將管理員密碼明文寫入 Git 儲存庫或 `wrangler.toml` 中：
+1. 進入 Cloudflare Dashboard 的 Worker 專案頁面。
+2. 點選 **「Settings（設定）」 -> 「Variables（變數）」**。
+3. 在 **「Environment Variables（環境變數）」** 新增：
+   * **Name**：`ADMIN_PASSWORD`
+   * **Value**：您的自訂管理員密碼
+   * **類型**：務必選擇 **「Encrypt」** 加密儲存。
+4. 點選 **「Save and deploy」** 使設定生效。
+
+````
+
+## File: .github/workflows/combine-code.yml
+````yml
+name: Generate All Codebase to MD
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - 'combined_project_code.md' # 避免此檔案自身更新引發無限循環
+  workflow_dispatch: # 支援在 GitHub 網頁上手動觸發執行
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Combine All Files into MD
+        run: |
+          OUT_FILE="combined_project_code.md"
+          echo "# Complete Project Codebase" > "$OUT_FILE"
+          echo "Generated on: $(date)" >> "$OUT_FILE"
+          echo "" >> "$OUT_FILE"
+
+          # 遍歷專案內的所有檔案，排除依賴、Git 歷史、打包產物及二進位檔案
+          find . -type f \
+            -not -path "*/node_modules/*" \
+            -not -path "*/.git/*" \
+            -not -path "*/dist/*" \
+            -not -name "package-lock.json" \
+            -not -name "yarn.lock" \
+            -not -name "pnpm-lock.yaml" \
+            -not -name "$OUT_FILE" \
+            -not -name "*.png" \
+            -not -name "*.jpg" \
+            -not -name "*.jpeg" \
+            -not -name "*.gif" \
+            -not -name "*.ico" \
+            -not -name "*.woff*" \
+            -not -name "*.ttf" | while read -r file; do
+              
+              # 取得相對路徑與副檔名
+              rel_path="${file#./}"
+              ext="${file##*.}"
+              
+              # 如果無副檔名，清除變數避免格式混亂
+              if [ "$ext" = "$rel_path" ]; then
+                ext=""
+              fi
+              
+              # 寫入檔案標題
+              echo "## File: $rel_path" >> "$OUT_FILE"
+              # 使用四個反單引號（````）包裹，防止內部程式碼的三個反單引號造成排版衝突
+              echo "\`\`\`\`$ext" >> "$OUT_FILE"
+              cat "$file" >> "$OUT_FILE"
+              echo "" >> "$OUT_FILE"
+              echo "\`\`\`\`" >> "$OUT_FILE"
+              echo "" >> "$OUT_FILE"
+          done
+
+      - name: Commit and Push changes
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add combined_project_code.md
+          
+          if git diff --staged --quiet; then
+            echo "No changes in codebase."
+          else
+            git commit -m "docs: auto-generate complete codebase [skip ci]"
+            git push origin main
+          fi
+
+````
+
+## File: .github/workflows/deploy.yml
+````yml
 name: Deploy Worker
 
 on:
@@ -2008,27 +2005,23 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-```
 
-### 步驟 3：在 GitHub 設定 Secrets 與手動執行部署
-1. 前往您 GitHub 專案的 **Settings -> Secrets and variables -> Actions**，新增：
-   - `CLOUDFLARE_API_TOKEN`：您的 Cloudflare 編輯權限 API Token。
-   - `CLOUDFLARE_ACCOUNT_ID`：您的 Cloudflare 帳戶 ID。
-   - `CF_KV_ID`：您建立的 KV 命名空間 ID。
-2. 部署時，前往 GitHub 專案 **Actions -> Deploy Worker -> Run workflow** 手動點擊執行。
+````
 
----
+## File: wrangler.toml
+````toml
+name = "cf-worker-bestip"
+main = "src/index.js"
+compatibility_date = "2024-03-01"
 
-## 🔒 敏感資料安全指引
+# KV 命名空間綁定
+[[kv_namespaces]]
+binding = "IP_STORAGE"
+id = "KV_ID_PLACEHOLDER"
 
-為了安全性，**請不要將您的管理密碼明文寫入 GitHub 代碼中**：
-1. 進入 Cloudflare Dashboard 的 Worker 專案頁面。
-2. 點選 **「Settings」（設定）** -> **「Variables」（變數）**。
-3. 在 **「Environment Variables」（環境變數）** 點選 **「Add variable」**：
-   * **Name**：`ADMIN_PASSWORD`
-   * **Value**：您的自訂管理員密碼
-   * **類型**：請務必點選 **「Encrypt」**（加密成密鑰，隱藏明文顯示）。
-4. 點選右下角 **「Save and deploy」**（儲存並部署）。
+# ----------------- 每 6 小時定時觸發設定 -----------------
+[triggers]
+crons = ["0 */6 * * *"]  # 每 6 小時整點自動執行一次 (非常安全且節省額度的設定)
 
 ````
 
