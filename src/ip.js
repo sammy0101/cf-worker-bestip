@@ -4,6 +4,13 @@ import { ipToNum, numToIp, isValidIPv4, jsonResponse, isCloudflareIP } from './u
 import { verifyAdmin } from './auth.js';
 
 const MAX_SPEEDTEST_BYTES = 10 * 1024 * 1024; // 10MB 硬上限
+const MAX_EXTRACT_BATCH_URLS = 25;
+const FALLBACK_CF_CIDRS = [
+    "173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22",
+    "141.101.64.0/18", "190.93.240.0/20", "188.114.96.0/20", "197.234.240.0/22",
+    "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13", "104.24.0.0/14",
+    "172.64.0.0/13", "131.0.72.0/22"
+];
 
 // 獲取動態來源（優先讀取 KV，若無則讀取 config.js 預設名單）
 export async function getCidrSources(env) {
@@ -24,16 +31,14 @@ export async function getStoredSpeedIPs(env) {
     try { return JSON.parse(await env.IP_STORAGE.get('cloudflare_fast_ips')) || { fastIPs: [] }; } catch { return { fastIPs: [] }; }
 }
 
-export async function updateAllIPs(env) {
-    const urls = await getCidrSources(env);
-    const uniqueIPs = new Set();
-    const results = [];
-    const cidrRegex = /\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?:\/(?:[0-9]{1,2}))?\b/gi;
-    let usedSubrequests = 0;
+export async function getStoredBrowserIPs(env) {
+    try { return JSON.parse(await env.IP_STORAGE.get('browser_fast_ips')) || { fastIPs: [] }; } catch { return { fastIPs: [] }; }
+}
 
+async function getOfficialCloudflareCidrs() {
     let officialCidrs = [];
+    let usedSubrequests = 1;
     try {
-        usedSubrequests++;
         const cfIpsRes = await fetch('https://api.cloudflare.com/client/v4/ips', {
             signal: AbortSignal.timeout(5000),
             headers: { 'User-Agent': 'CF-Worker' }
@@ -49,13 +54,16 @@ export async function updateAllIPs(env) {
     }
 
     if (officialCidrs.length === 0) {
-        officialCidrs = [
-            "173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22",
-            "141.101.64.0/18", "190.93.240.0/20", "188.114.96.0/20", "197.234.240.0/22",
-            "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13", "104.24.0.0/14",
-            "172.64.0.0/13", "131.0.72.0/22"
-        ];
+        officialCidrs = FALLBACK_CF_CIDRS;
     }
+    return { officialCidrs, usedSubrequests };
+}
+
+async function fetchAndExtractFromUrls(urls, officialCidrs) {
+    const uniqueIPs = new Set();
+    const results = [];
+    const cidrRegex = /\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?:\/(?:[0-9]{1,2}))?\b/gi;
+    let usedSubrequests = 0;
 
     for (const url of urls) {
         usedSubrequests++;
@@ -87,6 +95,41 @@ export async function updateAllIPs(env) {
         results,
         usedSubrequests
     };
+}
+
+export async function updateAllIPs(env) {
+    const urls = await getCidrSources(env);
+    const { officialCidrs, usedSubrequests: cfSubrequests } = await getOfficialCloudflareCidrs();
+    const { uniqueIPs, results, usedSubrequests: urlSubrequests } = await fetchAndExtractFromUrls(urls, officialCidrs);
+
+    return {
+        uniqueIPs,
+        results,
+        usedSubrequests: cfSubrequests + urlSubrequests
+    };
+}
+
+// 供前端「本地優選」分批從 ⚙️ IP 來源網址抽取並驗證官方 IP（不覆寫 cloudflare_ips）
+export async function handleExtractSourceIPs(env, request) {
+    if (!await verifyAdmin(request, env)) return jsonResponse({ error: '需要權限' }, 401);
+    try {
+        const body = await request.json();
+        const rawUrls = Array.isArray(body && body.urls) ? body.urls : await getCidrSources(env);
+        const cleanedUrls = rawUrls
+            .map(u => String(u).trim())
+            .filter(u => u.startsWith('http://') || u.startsWith('https://'))
+            .slice(0, MAX_EXTRACT_BATCH_URLS);
+
+        if (cleanedUrls.length === 0) {
+            return jsonResponse({ success: true, ips: [], results: [] });
+        }
+
+        const { officialCidrs } = await getOfficialCloudflareCidrs();
+        const { uniqueIPs, results } = await fetchAndExtractFromUrls(cleanedUrls, officialCidrs);
+        return jsonResponse({ success: true, ips: uniqueIPs, results });
+    } catch (e) {
+        return jsonResponse({ error: e.message }, 500);
+    }
 }
 
 export function expandCIDR(cidr, maxSample = 10) {
@@ -149,7 +192,6 @@ export async function autoSpeedTestAndStore(env, ips, limit = AUTO_TEST_MAX_IPS)
     results.sort((a, b) => a.latency - b.latency);
     const fastIPs = results.slice(0, FAST_IP_COUNT);
 
-    // 若本次抽樣有測得可用節點才更新 KV，避免瞬斷覆寫掉既有可用名單
     if (fastIPs.length > 0) {
         await env.IP_STORAGE.put('cloudflare_fast_ips', JSON.stringify({
             fastIPs,
@@ -220,57 +262,84 @@ export async function testIPSpeed(ip) {
     }
 }
 
-// 測速上傳後直接同步更新至 cloudflare_fast_ips
+async function validateAndStoreFastIPs(env, kvKey, source, fastIPs) {
+    const validated = fastIPs
+        .filter(item => item && isValidIPv4(item.ip))
+        .slice(0, FAST_IP_COUNT)
+        .map(item => ({
+            ip: item.ip,
+            latency: Number.isFinite(Number(item.latency)) ? Math.round(Number(item.latency)) : 0,
+            colo: typeof item.colo === 'string' ? item.colo.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 8) || 'UNK' : 'UNK',
+            speed: Number.isFinite(Number(item.speed)) ? Number(item.speed) : 0
+        }));
+
+    await env.IP_STORAGE.put(kvKey, JSON.stringify({
+        fastIPs: validated,
+        lastTested: new Date().toISOString(),
+        count: validated.length,
+        source
+    }));
+
+    return validated;
+}
+
+// 後端優選測速上傳（儲存至 cloudflare_fast_ips）
 export async function handleUploadResults(env, request) {
     if (!await verifyAdmin(request, env)) return jsonResponse({ error: '需要權限' }, 401);
     try {
         const { fastIPs } = await request.json();
         if (!fastIPs || !Array.isArray(fastIPs)) return jsonResponse({ error: '無效數據' }, 400);
-
-        const validated = fastIPs
-            .filter(item => item && isValidIPv4(item.ip))
-            .slice(0, FAST_IP_COUNT)
-            .map(item => ({
-                ip: item.ip,
-                latency: Number.isFinite(Number(item.latency)) ? Math.round(Number(item.latency)) : 0,
-                colo: typeof item.colo === 'string' ? item.colo.slice(0, 8) : 'UNK',
-                speed: Number.isFinite(Number(item.speed)) ? Number(item.speed) : 0
-            }));
-
-        await env.IP_STORAGE.put('cloudflare_fast_ips', JSON.stringify({
-            fastIPs: validated,
-            lastTested: new Date().toISOString(),
-            count: validated.length,
-            source: 'browser_upload'
-        }));
+        await validateAndStoreFastIPs(env, 'cloudflare_fast_ips', 'browser_upload', fastIPs);
         return jsonResponse({ success: true });
     } catch (e) {
         return jsonResponse({ error: e.message }, 500);
     }
 }
 
-// 優選 IP 純文字 API 導出（自動附帶下載頻寬數據）
+// 本地優選測速上傳（獨立儲存至 browser_fast_ips）
+export async function handleUploadBrowserResults(env, request) {
+    if (!await verifyAdmin(request, env)) return jsonResponse({ error: '需要權限' }, 401);
+    try {
+        const { fastIPs } = await request.json();
+        if (!fastIPs || !Array.isArray(fastIPs)) return jsonResponse({ error: '無效數據' }, 400);
+        await validateAndStoreFastIPs(env, 'browser_fast_ips', 'browser_local_optimize', fastIPs);
+        return jsonResponse({ success: true });
+    } catch (e) {
+        return jsonResponse({ error: e.message }, 500);
+    }
+}
+
+function formatFastIPsText(list, format) {
+    if (format === 'ip') {
+        return list.map(i => i.ip).join('\n');
+    }
+    return list.map(i => {
+        const cn = COLO_MAP[i.colo] ? `(${COLO_MAP[i.colo]})` : '';
+        const speedStr = i.speed ? ` | ${i.speed} MB/s` : '';
+        return `${i.ip}#${i.colo}${cn}:${i.latency}ms${speedStr}`;
+    }).join('\n');
+}
+
+// 後端優選 IP 純文字 API 導出
 export async function handleGetFastIPsText(env, request) {
     const url = new URL(request.url);
     const format = url.searchParams.get('format');
     const data = await getStoredSpeedIPs(env);
-    const list = data.fastIPs || [];
-    let txt = '';
-    if (format === 'ip') {
-        txt = list.map(i => i.ip).join('\n');
-    } else {
-        txt = list.map(i => {
-            const cn = COLO_MAP[i.colo] ? `(${COLO_MAP[i.colo]})` : '';
-            const speedStr = i.speed ? ` | ${i.speed} MB/s` : '';
-            return `${i.ip}#${i.colo}${cn}:${i.latency}ms${speedStr}`;
-        }).join('\n');
-    }
+    const txt = formatFastIPsText(data.fastIPs || [], format);
     return new Response(txt, { headers: { 'Content-Type': 'text/plain;charset=utf-8' } });
 }
 
-// 向下相容別名：統一導向優選 IP 純文字清單
-export async function handleGetBrowserIPsText(env, request) { return handleGetFastIPsText(env, request); }
+// 本地優選結果純文字 API 導出
+export async function handleGetBrowserIPsText(env, request) {
+    const url = new URL(request.url);
+    const format = url.searchParams.get('format');
+    const data = await getStoredBrowserIPs(env);
+    const txt = formatFastIPsText(data.fastIPs || [], format);
+    return new Response(txt, { headers: { 'Content-Type': 'text/plain;charset=utf-8' } });
+}
+
 export async function handleGetFastIPs(env, request) { return jsonResponse(await getStoredSpeedIPs(env)); }
+export async function handleGetBrowserIPs(env, request) { return jsonResponse(await getStoredBrowserIPs(env)); }
 export async function handleGetIPs(env, request) { const d = await getStoredIPs(env); return new Response((d.ips || []).join('\n'), { headers: { 'Content-Type': 'text/plain; charset=utf-8' } }); }
 export async function handleRawIPs(env, request) { return jsonResponse(await getStoredIPs(env)); }
 export async function handleItdogData(env, request) { const d = await getStoredSpeedIPs(env); return jsonResponse({ ips: (d.fastIPs || []).map(i => i.ip) }); }
