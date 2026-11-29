@@ -1,13 +1,14 @@
 // src/html.js
-import { VERSION, COLO_MAP, CIDR_SOURCE_URLS } from './config.js';
+import { VERSION, FAST_IP_COUNT, BROWSER_TEST_MAX_IPS, COLO_MAP, CIDR_SOURCE_URLS } from './config.js';
 import { verifyAdmin, getTokenConfig } from './auth.js';
-import { getStoredIPs, getStoredSpeedIPs } from './ip.js';
+import { getStoredIPs, getStoredSpeedIPs, getStoredBrowserIPs } from './ip.js';
 
 export async function serveHTML(env, request) {
     const isLoggedIn = await verifyAdmin(request, env);
 
     let data = { count: 0, lastUpdated: null };
     let fastIPs = [];
+    let browserFastIPs = [];
     let tokenConfig = null;
     let sessionId = null;
 
@@ -16,6 +17,8 @@ export async function serveHTML(env, request) {
         data = await getStoredIPs(env);
         const speedData = await getStoredSpeedIPs(env);
         fastIPs = speedData.fastIPs || [];
+        const browserData = await getStoredBrowserIPs(env);
+        browserFastIPs = browserData.fastIPs || [];
         tokenConfig = await getTokenConfig(env);
         const url = new URL(request.url);
         sessionId = url.searchParams.get('session');
@@ -86,6 +89,10 @@ export async function serveHTML(env, request) {
         .port-tag { padding: 4px 10px; border-radius: 6px; font-family: monospace; font-size: 0.85rem; border: 1px solid transparent; font-weight: 700; }
         .tag-http { background: #fef2f2; color: #991b1b; border-color: #fee2e2; } 
         .tag-https { background: #f0f9ff; color: #075985; border-color: #e0f2fe; }
+
+        .tab-group { display: flex; gap: 6px; margin-bottom: 14px; background: var(--bg-inner); padding: 4px; border-radius: 8px; border: 1px solid var(--border); }
+        .tab-btn { flex: 1; padding: 6px 10px; border: none; border-radius: 6px; background: transparent; color: var(--text-sub); font-size: 0.78rem; font-weight: 700; cursor: pointer; transition: all 0.15s; }
+        .tab-btn.active { background: var(--bg-card); color: var(--primary); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06); }
 
         /* 五欄式佈局：機房(110px) | IP位址(1fr) | 延遲(70px) | 速度(85px) | 操作(60px) */
         .ip-table-header { 
@@ -331,24 +338,27 @@ export async function serveHTML(env, request) {
                         </div>
                         <div class="stat">
                             <div class="stat-label">優質 IP</div>
-                            <div class="stat-value">${fastIPs.length}</div>
+                            <div class="stat-value" id="fast-ip-count">${fastIPs.length}</div>
                         </div>
                     </div>
                     
                     <div class="button-group">
                         <button class="button" onclick="updateIPs()" id="update-btn">🔄 立即更新庫</button>
+                        <button class="button button-success" onclick="startLocalOptimize()" id="local-opt-btn">💻 本地優選</button>
                         <button class="button button-warning" onclick="startSpeedTest()" id="speedtest-btn">⚡ 優選 IP 測速</button>
                         
                         <div class="dropdown"><button class="button button-secondary">📄 線上查看 ▼</button>
                             <div class="dropdown-content">
-                                <a href="/fast-ips.txt" target="_blank">🚀 查看優選 IP</a>
+                                <a href="/fast-ips.txt" target="_blank">🚀 查看後端優選 IP</a>
+                                <a href="/browser-ips.txt" target="_blank">💻 查看本地優選結果</a>
                                 <a href="/ip.txt" target="_blank">📦 查看完整 IP 庫</a>
                             </div>
                         </div>
                         
                         <div class="dropdown"><button class="button button-purple">🔌 複製 API 連結 ▼</button>
                             <div class="dropdown-content">
-                                <a onclick="copyApiUrl('fast')">🚀 複製優選 IP API</a>
+                                <a onclick="copyApiUrl('fast')">🚀 複製後端優選 API</a>
+                                <a onclick="copyApiUrl('browser')">💻 複製本地優選結果 API</a>
                                 <a onclick="copyApiUrl('all')">📦 複製完整 IP 庫 API</a>
                             </div>
                         </div>
@@ -385,9 +395,14 @@ export async function serveHTML(env, request) {
             
             <div class="pane-side">
                 <div class="card" style="padding-bottom: 12px;">
-                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px;">
-                        <h2>🏆 優選 IP 列表</h2>
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+                        <h2 style="margin-bottom:0;">🏆 優選 IP 列表</h2>
                         <button class="small-btn" onclick="copyAllFastIPs()">📋 複製所有</button>
+                    </div>
+
+                    <div class="tab-group">
+                        <button class="tab-btn active" id="tab-fast" onclick="switchListTab('fast')">🚀 後端優選 (${fastIPs.length})</button>
+                        <button class="tab-btn" id="tab-browser" onclick="switchListTab('browser')">💻 本地優選 (${browserFastIPs.length})</button>
                     </div>
                     
                     <div class="progress-bar" id="progress"><div class="progress-fill" id="progress-fill"></div></div>
@@ -409,8 +424,8 @@ export async function serveHTML(env, request) {
                             const cnName = COLO_MAP[colo] ? ` (${COLO_MAP[colo]})` : '';
                             const coloDisplay = colo + cnName;
                             const coloStyle = ['HKG', 'SJC', 'LAX', 'TPE'].includes(colo) ? 'color: #10b981; font-weight: 700;' : '';
-                            return `<div class="ip-item" data-ip="${item.ip}" data-colo="${item.colo || 'UNK'}" data-latency="${item.latency || 0}"><div class="ip-info"><span class="colo-badge" style="${coloStyle}">${coloDisplay}</span><span class="ip-address">${item.ip}</span><span class="speed-result ${speedLatClass}">${item.latency}ms</span><span class="speed-result ${speedDownClass}">${speedDisplay}</span></div><button class="action-btn" onclick="copyIP('${item.ip}')">複製</button></div>`;
-                        }).join('') : '<p style="text-align:center; padding:30px; color:#a1a1aa;">暫無數據，請點擊「🔄 立即更新庫」</p>'}
+                            return `<div class="ip-item" data-ip="${item.ip}" data-colo="${colo}" data-latency="${item.latency || 0}"><div class="ip-info"><span class="colo-badge" style="${coloStyle}">${coloDisplay}</span><span class="ip-address">${item.ip}</span><span class="speed-result ${speedLatClass}">${item.latency}ms</span><span class="speed-result ${speedDownClass}">${speedDisplay}</span></div><button class="action-btn" onclick="copyIP('${item.ip}')">複製</button></div>`;
+                        }).join('') : '<p style="text-align:center; padding:30px; color:#a1a1aa;">暫無後端優選數據，請點擊「💻 本地優選」或等待定時任務</p>'}
                     </div>
                 </div>
             </div>
@@ -438,9 +453,16 @@ export async function serveHTML(env, request) {
 
     <script>
         const COLO_MAP = ${JSON.stringify(COLO_MAP)};
+        const FAST_IP_COUNT = ${FAST_IP_COUNT};
+        const BROWSER_TEST_MAX_IPS = ${BROWSER_TEST_MAX_IPS};
         let sessionId = '${sessionId || ''}';
         let isLoggedIn = ${isLoggedIn};
         let tokenConfig = ${tokenConfig ? JSON.stringify(tokenConfig) : 'null'};
+        let activeTab = 'fast';
+        let cachedLists = {
+            fast: ${JSON.stringify(fastIPs)},
+            browser: ${JSON.stringify(browserFastIPs)}
+        };
 
         document.addEventListener('DOMContentLoaded', function() {
             document.addEventListener('keydown', function(e) {
@@ -506,6 +528,58 @@ export async function serveHTML(env, request) {
             if (sessionId) headers['Authorization'] = 'Bearer ' + sessionId;
             else if (tokenConfig && tokenConfig.token) headers['Authorization'] = 'Token ' + tokenConfig.token;
             return headers;
+        }
+
+        function setTestButtonsDisabled(disabled) {
+            const localBtn = document.getElementById('local-opt-btn');
+            const speedBtn = document.getElementById('speedtest-btn');
+            if (localBtn) localBtn.disabled = disabled;
+            if (speedBtn) speedBtn.disabled = disabled;
+        }
+
+        function renderIPList(list, tab = activeTab) {
+            const container = document.getElementById('ip-list');
+            if (!container) return;
+            if (!list || list.length === 0) {
+                const emptyText = tab === 'browser'
+                    ? '暫無本地優選數據，請點擊「💻 本地優選」'
+                    : '暫無後端優選數據，請點擊「💻 本地優選」或等待定時任務';
+                container.innerHTML = \`<p style="text-align:center; padding:30px; color:#a1a1aa;">\${emptyText}</p>\`;
+                return;
+            }
+            let htmlStr = '';
+            list.forEach(item => {
+                const colo = String(item.colo || 'UNK').replace(/[^A-Za-z0-9_-]/g, '') || 'UNK';
+                const cnName = COLO_MAP[colo] ? \` (\${COLO_MAP[colo]})\` : '';
+                const coloDisplay = colo + cnName;
+                const coloStyle = ['HKG', 'SJC', 'LAX', 'TPE'].includes(colo) ? 'color:#10b981;font-weight:700;' : '';
+                const latency = Number(item.latency) || 0;
+                const speed = Number(item.speed) || 0;
+                const speedLatClass = latency < 200 ? 'speed-fast-bg' : '';
+                const speedDownClass = speed >= 10 ? 'speed-fast-bg' : '';
+                const speedDisplay = speed ? \`\${speed} MB/s\` : '-';
+                htmlStr += \`<div class="ip-item" data-ip="\${item.ip}" data-colo="\${colo}" data-latency="\${latency}"><div class="ip-info"><span class="colo-badge" style="\${coloStyle}">\${coloDisplay}</span><span class="ip-address">\${item.ip}</span><span class="speed-result \${speedLatClass}">\${latency}ms</span><span class="speed-result \${speedDownClass}">\${speedDisplay}</span></div><button class="action-btn" onclick="copyIP('\${item.ip}')">複製</button></div>\`;
+            });
+            container.innerHTML = htmlStr;
+        }
+
+        function updateTabLabels() {
+            const tabFast = document.getElementById('tab-fast');
+            const tabBrowser = document.getElementById('tab-browser');
+            if (tabFast) tabFast.innerText = \`🚀 後端優選 (\${cachedLists.fast.length})\`;
+            if (tabBrowser) tabBrowser.innerText = \`💻 本地優選 (\${cachedLists.browser.length})\`;
+            const statEl = document.getElementById('fast-ip-count');
+            if (statEl) statEl.innerText = cachedLists[activeTab].length;
+        }
+
+        function switchListTab(tab) {
+            activeTab = tab === 'browser' ? 'browser' : 'fast';
+            const tabFast = document.getElementById('tab-fast');
+            const tabBrowser = document.getElementById('tab-browser');
+            if (tabFast) tabFast.classList.toggle('active', activeTab === 'fast');
+            if (tabBrowser) tabBrowser.classList.toggle('active', activeTab === 'browser');
+            updateTabLabels();
+            renderIPList(cachedLists[activeTab], activeTab);
         }
 
         function copyIP(ip) {
@@ -612,9 +686,10 @@ export async function serveHTML(env, request) {
             window.location.href = url.toString();
         }
 
+        // 僅更新 IP 庫，不執行測速優選
         async function updateIPs() {
-            const btn = document.getElementById('update-btn'); btn.disabled = true; btn.innerText = '更新與測速中...';
-            clearLog(); addLog('🚀 從來源抓取最新 IP 並執行後端延遲優選中...', 'info');
+            const btn = document.getElementById('update-btn'); btn.disabled = true; btn.innerText = '更新中...';
+            clearLog(); addLog('🚀 從來源抓取最新 IP 庫中...', 'info');
             try {
                 const res = await api('/update', 'POST');
                 if (res.success) {
@@ -635,7 +710,7 @@ export async function serveHTML(env, request) {
 
                     const summaryDelay = (res.results ? res.results.length * 150 : 0) + 200;
                     setTimeout(() => {
-                        addLog("✅ 更新成功！目前庫存: " + res.totalIPs + " 個 IP | 後端抽樣測速: " + (res.testedIPs || 0) + " 個 → 產生 " + (res.fastIPsCount || 0) + " 個優選 IP", 'info');
+                        addLog("✅ 更新成功！目前庫存: " + res.totalIPs + " 個 IP (已套用網段隨機抽樣模式)", 'info');
                         if (logBox) sessionStorage.setItem('restore_logs', logBox.innerHTML);
                     }, summaryDelay);
 
@@ -653,44 +728,10 @@ export async function serveHTML(env, request) {
             }
         }
 
-        async function startSpeedTest() {
-            let targets = [];
-
-            try {
-                const res = await api('/fast-ips');
-                if (res && res.fastIPs && res.fastIPs.length) {
-                    targets = JSON.parse(JSON.stringify(res.fastIPs));
-                }
-            } catch (e) {}
-
-            if (!targets.length) {
-                const ipElements = document.querySelectorAll('.ip-item');
-                ipElements.forEach(el => {
-                    if (el.dataset.ip) {
-                        targets.push({
-                            ip: el.dataset.ip,
-                            colo: el.dataset.colo || 'UNK',
-                            latency: parseInt(el.dataset.latency || '0', 10)
-                        });
-                    }
-                });
-            }
-
-            if (!targets.length) {
-                return addLog('❌ 列表中無可用節點，請先點擊「🔄 立即更新庫」獲取後端優選節點', 'error');
-            }
-
-            clearLog();
-            const speedtestBtn = document.getElementById('speedtest-btn');
-            speedtestBtn.disabled = true;
-
-            document.getElementById('progress').style.display = 'block';
+        async function runDownloadSpeedTests(targets, progressStart = 0, progressEnd = 100) {
             const progressFill = document.getElementById('progress-fill');
             const statusText = document.getElementById('status-text');
-
-            addLog(\`⚡ 開始對後端優選的 \${targets.length} 個節點進行下載頻寬測速 (單節點 2MB)...\`, 'info');
-
-            let finalResults = [];
+            const finalResults = [];
             const DOWNLOAD_BYTES = 2000000; // 2MB
             let count = 0;
 
@@ -716,11 +757,12 @@ export async function serveHTML(env, request) {
                     speedMBs = 0;
                 }
 
-                item.speed = speedMBs;
-                finalResults.push(item);
-                addLog(\`⚡ [\${item.colo}] \${item.ip} - \${item.latency}ms | 下載速度: \${item.speed} MB/s\`, item.speed >= 10 ? 'info' : 'normal');
+                const node = { ...item, speed: speedMBs };
+                finalResults.push(node);
+                addLog(\`⚡ [\${node.colo}] \${node.ip} - \${node.latency}ms | 下載速度: \${node.speed} MB/s\`, node.speed >= 10 ? 'info' : 'normal');
 
-                progressFill.style.width = ((count / targets.length) * 100) + '%';
+                const pct = progressStart + ((count / targets.length) * (progressEnd - progressStart));
+                progressFill.style.width = pct + '%';
                 await new Promise(r => setTimeout(r, 50));
             }
 
@@ -729,29 +771,182 @@ export async function serveHTML(env, request) {
                 return a.latency - b.latency;
             });
 
-            let newHtml = '';
-            finalResults.forEach(item => {
-                const colo = item.colo || 'UNK';
-                const cnName = COLO_MAP[colo] ? \` (\${COLO_MAP[colo]})\` : '';
-                const coloDisplay = colo + cnName;
-                const coloStyle = ['HKG', 'SJC', 'LAX', 'TPE'].includes(item.colo) ? 'color:#10b981;font-weight:700;' : '';
-                const speedLatClass = item.latency < 200 ? 'speed-fast-bg' : '';
-                const speedDownClass = item.speed >= 10 ? 'speed-fast-bg' : '';
-                const speedDisplay = item.speed ? \`\${item.speed} MB/s\` : '-';
-                newHtml += \`<div class="ip-item" data-ip="\${item.ip}" data-colo="\${colo}" data-latency="\${item.latency}"><div class="ip-info"><span class="colo-badge" style="\${coloStyle}">\${coloDisplay}</span><span class="ip-address">\${item.ip}</span><span class="speed-result \${speedLatClass}">\${item.latency}ms</span><span class="speed-result \${speedDownClass}">\${speedDisplay}</span></div><button class="action-btn" onclick="copyIP('\${item.ip}')">複製</button></div>\`;
-            });
-            document.getElementById('ip-list').innerHTML = newHtml;
+            return finalResults;
+        }
+
+        // 本地優選：從 ⚙️ IP 來源網址抽取 -> 延遲抽樣 -> 前 20 名 2MB 下載頻寬測速 -> 寫入 browser_fast_ips
+        async function startLocalOptimize() {
+            clearLog();
+            setTestButtonsDisabled(true);
+            const progressEl = document.getElementById('progress');
+            const progressFill = document.getElementById('progress-fill');
+            const statusText = document.getElementById('status-text');
+            progressEl.style.display = 'block';
+            progressFill.style.width = '0%';
 
             try {
-                await api('/upload-results', 'POST', { fastIPs: finalResults });
-                addLog('✅ 優選結果（已依下載頻寬排序）已同步至雲端 KV');
+                addLog('🔍 讀取 ⚙️ IP 來源網址名單...', 'info');
+                statusText.innerText = '讀取來源網址中...';
+                const srcRes = await api('/cidr-sources');
+                if (!srcRes.success || !srcRes.urls || srcRes.urls.length === 0) {
+                    addLog('❌ 無可用來源網址，請先於「⚙️ 來源管理」設定', 'error');
+                    statusText.innerText = '';
+                    return;
+                }
+
+                const urls = srcRes.urls;
+                const URL_BATCH = 15;
+                const uniquePool = new Set();
+
+                for (let i = 0; i < urls.length; i += URL_BATCH) {
+                    const batch = urls.slice(i, i + URL_BATCH);
+                    statusText.innerText = \`正在從來源網址抽取 IP (\${Math.min(i + batch.length, urls.length)}/\${urls.length})...\`;
+                    const extractRes = await api('/extract-source-ips', 'POST', { urls: batch });
+                    if (extractRes.success) {
+                        (extractRes.results || []).forEach(item => {
+                            if (item.status === 'success') {
+                                addLog(\`➡️ 來源: \${item.name} | 提取: \${item.count} 個\`, 'info');
+                            } else {
+                                addLog(\`❌ 來源: \${item.name} | 失敗: \${item.error}\`, 'error');
+                            }
+                        });
+                        (extractRes.ips || []).forEach(ip => uniquePool.add(ip));
+                    } else {
+                        addLog('❌ 抽取來源失敗: ' + (extractRes.error || '未知錯誤'), 'error');
+                    }
+                    progressFill.style.width = (Math.min(i + batch.length, urls.length) / urls.length * 15) + '%';
+                }
+
+                const pool = Array.from(uniquePool);
+                if (pool.length === 0) {
+                    addLog('❌ 未從來源網址抽取到任何有效 Cloudflare IP', 'error');
+                    statusText.innerText = '';
+                    return;
+                }
+
+                for (let i = pool.length - 1; i > 0; i--) {
+                    const j = Math.floor(Math.random() * (i + 1));
+                    [pool[i], pool[j]] = [pool[j], pool[i]];
+                }
+
+                const targets = pool.slice(0, BROWSER_TEST_MAX_IPS);
+                addLog(\`🚀 已抽取 \${pool.length} 個官方 IP，開始進行本地延遲測試 (\${targets.length} 個)...\`, 'info');
+
+                const latencyResults = [];
+                const PING_BATCH = 10;
+                for (let i = 0; i < targets.length; i += PING_BATCH) {
+                    const batch = targets.slice(i, i + PING_BATCH);
+                    const done = Math.min(i + batch.length, targets.length);
+                    statusText.innerText = \`正在測試延遲: \${done}/\${targets.length} (可用: \${latencyResults.length})\`;
+
+                    const outcomes = await Promise.allSettled(batch.map(async ip => {
+                        const start = performance.now();
+                        const res = await fetch(\`/speedtest?ip=\${encodeURIComponent(ip)}&bytes=1000\`, {
+                            headers: getAuthHeaders()
+                        });
+                        if (!res.ok) return null;
+                        const data = await res.json();
+                        if (!data || !data.success) return null;
+                        return {
+                            ip,
+                            latency: Math.round(performance.now() - start),
+                            colo: data.colo || 'UNK'
+                        };
+                    }));
+
+                    for (const out of outcomes) {
+                        if (out.status === 'fulfilled' && out.value) {
+                            latencyResults.push(out.value);
+                        }
+                    }
+
+                    progressFill.style.width = (15 + (done / targets.length) * 55) + '%';
+                    if (i + PING_BATCH < targets.length) await new Promise(r => setTimeout(r, 40));
+                }
+
+                if (latencyResults.length === 0) {
+                    addLog('❌ 本地延遲測試未發現任何可用節點', 'error');
+                    statusText.innerText = '測速失敗';
+                    return;
+                }
+
+                latencyResults.sort((a, b) => a.latency - b.latency);
+                const topNodes = latencyResults.slice(0, FAST_IP_COUNT);
+                addLog(\`⚡ 延遲篩選完成（可用 \${latencyResults.length} 個），對前 \${topNodes.length} 名進行 2MB 下載頻寬測速...\`, 'info');
+
+                const finalResults = await runDownloadSpeedTests(topNodes, 70, 100);
+
+                cachedLists.browser = finalResults;
+                switchListTab('browser');
+
+                const uploadRes = await api('/upload-browser-results', 'POST', { fastIPs: finalResults });
+                if (uploadRes.success) {
+                    addLog('✅ 本地優選結果（已依下載頻寬排序）已同步至雲端 KV (browser_fast_ips)', 'info');
+                } else {
+                    addLog('⚠️ 同步失敗: ' + (uploadRes.error || '未知錯誤'), 'error');
+                }
+                statusText.innerText = '本地優選完成 (已依下載頻寬排序)';
             } catch (e) {
-                addLog('⚠️ 同步失敗: ' + e.message, 'error');
+                addLog('❌ 本地優選發生錯誤: ' + e.message, 'error');
+                statusText.innerText = '執行發生錯誤';
+            } finally {
+                setTimeout(() => { progressEl.style.display = 'none'; }, 2000);
+                setTestButtonsDisabled(false);
+            }
+        }
+
+        // 對當前分頁列表（後端優選或本地優選）重新執行 2MB 下載頻寬測速
+        async function startSpeedTest() {
+            const targetTab = activeTab;
+            const endpoint = targetTab === 'browser' ? '/browser-ips' : '/fast-ips';
+            const uploadEndpoint = targetTab === 'browser' ? '/upload-browser-results' : '/upload-results';
+            let targets = [];
+
+            try {
+                const res = await api(endpoint);
+                if (res && res.fastIPs && res.fastIPs.length) {
+                    targets = JSON.parse(JSON.stringify(res.fastIPs));
+                }
+            } catch (e) {}
+
+            if (!targets.length && cachedLists[targetTab] && cachedLists[targetTab].length) {
+                targets = JSON.parse(JSON.stringify(cachedLists[targetTab]));
             }
 
-            statusText.innerText = '測速完成 (已依下載頻寬排序)';
-            setTimeout(() => { document.getElementById('progress').style.display = 'none'; }, 2000);
-            speedtestBtn.disabled = false;
+            if (!targets.length) {
+                return addLog('❌ 當前分頁無可用節點，請先點擊「💻 本地優選」或等待定時任務產生優選節點', 'error');
+            }
+
+            clearLog();
+            setTestButtonsDisabled(true);
+            const progressEl = document.getElementById('progress');
+            const progressFill = document.getElementById('progress-fill');
+            const statusText = document.getElementById('status-text');
+            progressEl.style.display = 'block';
+            progressFill.style.width = '0%';
+
+            try {
+                const label = targetTab === 'browser' ? '本地優選' : '後端優選';
+                addLog(\`⚡ 開始對「\${label}」的 \${targets.length} 個節點進行下載頻寬測速 (單節點 2MB)...\`, 'info');
+
+                const finalResults = await runDownloadSpeedTests(targets, 0, 100);
+                cachedLists[targetTab] = finalResults;
+                updateTabLabels();
+                renderIPList(finalResults, targetTab);
+
+                const uploadRes = await api(uploadEndpoint, 'POST', { fastIPs: finalResults });
+                if (uploadRes.success) {
+                    addLog(\`✅ \${label}結果（已依下載頻寬排序）已同步至雲端 KV\`, 'info');
+                } else {
+                    addLog('⚠️ 同步失敗: ' + (uploadRes.error || '未知錯誤'), 'error');
+                }
+                statusText.innerText = '測速完成 (已依下載頻寬排序)';
+            } catch (e) {
+                addLog('❌ 測速失敗: ' + e.message, 'error');
+            } finally {
+                setTimeout(() => { progressEl.style.display = 'none'; }, 2000);
+                setTestButtonsDisabled(false);
+            }
         }
 
         // 只複製網址本身，不帶 https://
@@ -808,7 +1003,7 @@ export async function serveHTML(env, request) {
             try {
                 const res = await api('/cidr-sources', 'POST', { urls });
                 if (res.success) {
-                    alert('來源網址儲存成功！將在下次更新庫時生效。');
+                    alert('來源網址儲存成功！將在下次更新庫或本地優選時生效。');
                     document.getElementById('sources-modal').style.display = 'none';
                 } else {
                     alert('儲存失敗: ' + res.error);
