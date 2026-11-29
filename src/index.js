@@ -2,12 +2,15 @@
 import { serveHTML } from './html.js';
 import { handleCORS, jsonResponse } from './utils.js';
 import { verifyAdmin, handleAdminLogin, handleAdminLogout, handleAdminStatus, handleAdminToken } from './auth.js';
-import { updateAllIPs, autoSpeedTestAndStore, handleSpeedTest, handleUploadResults, handleUploadBrowserResults, handleExtractSourceIPs, handleGetFastIPsText, handleGetBrowserIPsText, handleGetFastIPs, handleGetBrowserIPs, handleGetIPs, handleRawIPs, handleItdogData, handleUserIP, handleGetCidrSources, handleSaveCidrSources } from './ip.js';
+import { getStoredIPs, updateAllIPs, autoSpeedTestAndStore, handleSpeedTest, handleUploadResults, handleUploadBrowserResults, handleExtractSourceIPs, handleGetFastIPsText, handleGetBrowserIPsText, handleGetFastIPs, handleGetBrowserIPs, handleGetIPs, handleRawIPs, handleItdogData, handleUserIP, handleGetCidrSources, handleSaveCidrSources } from './ip.js';
 import { AUTO_TEST_MAX_IPS, SAFE_SUBREQUEST_LIMIT } from './config.js';
+
+const CRON_UPDATE_IPS = '0 */6 * * *';
+const CRON_SPEED_TEST = '5 */6 * * *';
 
 export default {
     async scheduled(event, env, ctx) {
-        ctx.waitUntil(handleScheduled(env));
+        ctx.waitUntil(handleScheduled(event, env));
     },
 
     async fetch(request, env, ctx) {
@@ -57,12 +60,7 @@ export default {
     }
 };
 
-function calcTestLimit(usedSubrequests) {
-    const remainingBudget = Math.max(0, SAFE_SUBREQUEST_LIMIT - usedSubrequests);
-    return Math.min(AUTO_TEST_MAX_IPS, remainingBudget);
-}
-
-async function handleScheduled(env) {
+async function runScheduledUpdateIPs(env) {
     const { uniqueIPs, results, usedSubrequests } = await updateAllIPs(env);
     await env.IP_STORAGE.put('cloudflare_ips', JSON.stringify({
         ips: uniqueIPs,
@@ -70,10 +68,33 @@ async function handleScheduled(env) {
         count: uniqueIPs.length,
         sources: results
     }));
-    await autoSpeedTestAndStore(env, uniqueIPs, calcTestLimit(usedSubrequests));
+    return { uniqueIPs, usedSubrequests };
 }
 
-// 退回只更新 IP 庫，不執行後端測速優選
+async function handleScheduled(event, env) {
+    if (event && event.cron === CRON_UPDATE_IPS) {
+        await runScheduledUpdateIPs(env);
+        return;
+    }
+
+    const stored = await getStoredIPs(env);
+    const existingIPs = Array.isArray(stored.ips) ? stored.ips : [];
+
+    // 5 */6 * * *（或手動測試觸發）：直接從 KV 既有 IP 庫抽樣滿額 45 個節點測速
+    if (existingIPs.length > 0) {
+        await autoSpeedTestAndStore(env, existingIPs, AUTO_TEST_MAX_IPS);
+        return;
+    }
+
+    // 若首次冷啟動時 KV 尚無任何 IP，則先更新來源並以剩餘額度執行測速
+    if (event && (event.cron === CRON_SPEED_TEST || !event.cron || event.cron)) {
+        const { uniqueIPs, usedSubrequests } = await runScheduledUpdateIPs(env);
+        const remainingBudget = Math.max(0, SAFE_SUBREQUEST_LIMIT - usedSubrequests);
+        await autoSpeedTestAndStore(env, uniqueIPs, Math.min(AUTO_TEST_MAX_IPS, remainingBudget));
+    }
+}
+
+// 僅更新 IP 庫，不執行後端測速優選
 async function handleUpdate(env, request) {
     if (!await verifyAdmin(request, env)) return jsonResponse({ error: '需要權限' }, 401);
     const start = Date.now();
