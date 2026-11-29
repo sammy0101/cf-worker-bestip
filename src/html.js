@@ -1,26 +1,24 @@
 // src/html.js
-import { VERSION, FAST_IP_COUNT, AUTO_TEST_MAX_IPS, BROWSER_TEST_MAX_IPS, COLO_MAP, CIDR_SOURCE_URLS } from './config.js';
+import { VERSION, COLO_MAP, CIDR_SOURCE_URLS } from './config.js';
 import { verifyAdmin, getTokenConfig } from './auth.js';
 import { getStoredIPs, getStoredSpeedIPs } from './ip.js';
 
 export async function serveHTML(env, request) {
     const isLoggedIn = await verifyAdmin(request, env);
-    const hasAdminPassword = !!env.ADMIN_PASSWORD;
-    const tokenConfig = await getTokenConfig(env);
-    
+
     let data = { count: 0, lastUpdated: null };
     let fastIPs = [];
+    let tokenConfig = null;
+    let sessionId = null;
+
+    // 僅在驗證通過後才讀取數據與 tokenConfig，防止未登入頁面外洩憑證
     if (isLoggedIn) {
         data = await getStoredIPs(env);
-        // 單一數據源：直接讀取核心優選 20 個節點
         const speedData = await getStoredSpeedIPs(env);
         fastIPs = speedData.fastIPs || [];
-    }
-    
-    let sessionId = null;
-    if (isLoggedIn) {
-      const url = new URL(request.url);
-      sessionId = url.searchParams.get('session');
+        tokenConfig = await getTokenConfig(env);
+        const url = new URL(request.url);
+        sessionId = url.searchParams.get('session');
     }
 
     const html = `<!DOCTYPE html>
@@ -341,7 +339,6 @@ export async function serveHTML(env, request) {
                         <button class="button" onclick="updateIPs()" id="update-btn">🔄 立即更新庫</button>
                         <button class="button button-warning" onclick="startSpeedTest()" id="speedtest-btn">⚡ 優選 IP 測速</button>
                         
-                        <!-- 線上查看選單：收斂為優選 IP 與完整庫 -->
                         <div class="dropdown"><button class="button button-secondary">📄 線上查看 ▼</button>
                             <div class="dropdown-content">
                                 <a href="/fast-ips.txt" target="_blank">🚀 查看優選 IP</a>
@@ -349,7 +346,6 @@ export async function serveHTML(env, request) {
                             </div>
                         </div>
                         
-                        <!-- 複製 API 選單：收斂為優選 IP 與完整庫 -->
                         <div class="dropdown"><button class="button button-purple">🔌 複製 API 連結 ▼</button>
                             <div class="dropdown-content">
                                 <a onclick="copyApiUrl('fast')">🚀 複製優選 IP API</a>
@@ -412,9 +408,9 @@ export async function serveHTML(env, request) {
                             const colo = item.colo || 'UNK';
                             const cnName = COLO_MAP[colo] ? ` (${COLO_MAP[colo]})` : '';
                             const coloDisplay = colo + cnName;
-                            const coloStyle =['HKG', 'SJC', 'LAX', 'TPE'].includes(colo) ? 'color: #10b981; font-weight: 700;' : '';
+                            const coloStyle = ['HKG', 'SJC', 'LAX', 'TPE'].includes(colo) ? 'color: #10b981; font-weight: 700;' : '';
                             return `<div class="ip-item" data-ip="${item.ip}" data-colo="${item.colo || 'UNK'}" data-latency="${item.latency || 0}"><div class="ip-info"><span class="colo-badge" style="${coloStyle}">${coloDisplay}</span><span class="ip-address">${item.ip}</span><span class="speed-result ${speedLatClass}">${item.latency}ms</span><span class="speed-result ${speedDownClass}">${speedDisplay}</span></div><button class="action-btn" onclick="copyIP('${item.ip}')">複製</button></div>`;
-                        }).join('') : '<p style="text-align:center; padding:30px; color:#a1a1aa;">暫無數據，請點擊更新</p>'}
+                        }).join('') : '<p style="text-align:center; padding:30px; color:#a1a1aa;">暫無數據，請點擊「🔄 立即更新庫」</p>'}
                     </div>
                 </div>
             </div>
@@ -455,7 +451,7 @@ export async function serveHTML(env, request) {
                         e.preventDefault(); loginMain();
                     } else {
                         const loginModalEl = document.getElementById('login-modal');
-                        if (loginModalEl && loginModalEl.style.display !== 'none') { e.preventDefault(); loginModal(); }
+                        if (loginModalEl && loginModalEl.style.display === 'flex') { e.preventDefault(); loginModal(); }
                     }
                 }
             });
@@ -475,13 +471,8 @@ export async function serveHTML(env, request) {
                 const checkbox = document.getElementById('remember-pass-main');
                 if (savedPass && passInput) {
                     passInput.value = savedPass;
-                    if(checkbox) checkbox.checked = true;
+                    if (checkbox) checkbox.checked = true;
                     passInput.focus();
-                }
-            } else {
-                if(tokenConfig && tokenConfig.token) {
-                    const tokenIn = document.getElementById('token-in');
-                    if(tokenIn) tokenIn.value = tokenConfig.token;
                 }
             }
 
@@ -493,7 +484,7 @@ export async function serveHTML(env, request) {
                     logBox.style.display = 'block';
                     logBox.scrollTop = logBox.scrollHeight;
                 }
-                sessionStorage.removeItem('restore_logs'); 
+                sessionStorage.removeItem('restore_logs');
             }
         });
 
@@ -508,6 +499,13 @@ export async function serveHTML(env, request) {
             if (dropdown) {
                 dropdown.style.display = dropdown.style.display === 'none' ? 'block' : 'none';
             }
+        }
+
+        function getAuthHeaders(extra = {}) {
+            const headers = { ...extra };
+            if (sessionId) headers['Authorization'] = 'Bearer ' + sessionId;
+            else if (tokenConfig && tokenConfig.token) headers['Authorization'] = 'Token ' + tokenConfig.token;
+            return headers;
         }
 
         function copyIP(ip) {
@@ -559,67 +557,69 @@ export async function serveHTML(env, request) {
             });
         }
 
-        function addLog(msg, type='normal') {
-            const box = document.getElementById('log-box'); if(!box) return; box.style.display='block';
-            box.innerHTML += \`<div class="log-line \${type==='error'?'log-error':type==='info'?'log-info':''}">[\${new Date().toLocaleTimeString()}] \${msg}</div>\`;
+        function addLog(msg, type = 'normal') {
+            const box = document.getElementById('log-box'); if (!box) return; box.style.display = 'block';
+            box.innerHTML += \`<div class="log-line \${type === 'error' ? 'log-error' : type === 'info' ? 'log-info' : ''}">[\${new Date().toLocaleTimeString()}] \${msg}</div>\`;
             box.scrollTop = box.scrollHeight;
         }
-        function clearLog() { const box = document.getElementById('log-box'); if(box) box.innerHTML = ''; }
+        function clearLog() { const box = document.getElementById('log-box'); if (box) box.innerHTML = ''; }
 
-        async function api(path, method='GET', body=null) {
-            const headers = { 'Content-Type': 'application/json' };
-            if (sessionId) headers['Authorization'] = 'Bearer ' + sessionId;
-            else if (tokenConfig) headers['Authorization'] = 'Token ' + tokenConfig.token;
+        async function api(path, method = 'GET', body = null) {
+            const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
             const opts = { method, headers };
             if (body) opts.body = JSON.stringify(body);
-            let url = path + (method==='GET' && (sessionId||tokenConfig) ? (path.includes('?')?'&':'?') + (tokenConfig ? 'token='+tokenConfig.token : 'session='+sessionId) : '');
+            let url = path;
+            if (method === 'GET' && (sessionId || (tokenConfig && tokenConfig.token))) {
+                const sep = path.includes('?') ? '&' : '?';
+                url += sessionId ? sep + 'session=' + encodeURIComponent(sessionId) : sep + 'token=' + encodeURIComponent(tokenConfig.token);
+            }
             return (await fetch(url, opts)).json();
         }
 
-        async function loginMain() { 
+        async function loginMain() {
             const pwd = document.getElementById('main-pass').value;
             const remember = document.getElementById('remember-pass-main').checked;
-            performLogin(pwd, remember); 
+            performLogin(pwd, remember);
         }
-        
-        async function loginModal() { 
+
+        async function loginModal() {
             const pwd = document.getElementById('admin-pass').value;
-            performLogin(pwd, false); 
+            performLogin(pwd, false);
         }
 
         async function performLogin(password, remember) {
-            if(!password) return alert('請輸入密碼');
-            const res = await api('/admin-login', 'POST', {password});
-            if(res.success) {
-                if(remember) {
+            if (!password) return alert('請輸入密碼');
+            const res = await api('/admin-login', 'POST', { password });
+            if (res.success) {
+                if (remember) {
                     localStorage.setItem('cf_session', res.sessionId);
                     localStorage.setItem('cf_admin_pass', password);
                 } else {
                     localStorage.removeItem('cf_session');
                     localStorage.removeItem('cf_admin_pass');
                 }
-                const url = new URL(window.location.href); 
-                url.searchParams.set('session', res.sessionId); 
+                const url = new URL(window.location.href);
+                url.searchParams.set('session', res.sessionId);
                 window.location.href = url.toString();
             } else alert(res.error);
         }
-        
-        async function logout() { 
-            await api('/admin-logout', 'POST'); 
+
+        async function logout() {
+            await api('/admin-logout', 'POST');
             localStorage.removeItem('cf_session');
-            const url = new URL(window.location.href); 
-            url.searchParams.delete('session'); 
-            window.location.href = url.toString(); 
+            const url = new URL(window.location.href);
+            url.searchParams.delete('session');
+            window.location.href = url.toString();
         }
 
         async function updateIPs() {
-            const btn = document.getElementById('update-btn'); btn.disabled = true; btn.innerText = '更新中...';
-            clearLog(); addLog('🚀 從 GitHub 抓取最新 IP 中...', 'info');
-            try { 
-                const res = await api('/update', 'POST'); 
-                if(res.success) { 
+            const btn = document.getElementById('update-btn'); btn.disabled = true; btn.innerText = '更新與測速中...';
+            clearLog(); addLog('🚀 從來源抓取最新 IP 並執行後端延遲優選中...', 'info');
+            try {
+                const res = await api('/update', 'POST');
+                if (res.success) {
                     const logBox = document.getElementById('log-box');
-                    
+
                     if (res.results && res.results.length) {
                         res.results.forEach((item, index) => {
                             setTimeout(() => {
@@ -628,26 +628,29 @@ export async function serveHTML(env, request) {
                                 } else {
                                     addLog("❌ 來源: " + item.name + " | 失敗: " + item.error, 'error');
                                 }
-                                if(logBox) sessionStorage.setItem('restore_logs', logBox.innerHTML);
+                                if (logBox) sessionStorage.setItem('restore_logs', logBox.innerHTML);
                             }, (index + 1) * 150);
                         });
                     }
 
                     const summaryDelay = (res.results ? res.results.length * 150 : 0) + 200;
                     setTimeout(() => {
-                        addLog("✅ 更新成功！目前庫存: " + res.totalIPs + " 個 IP (已套用網段隨機抽樣模式)");
-                        if(logBox) sessionStorage.setItem('restore_logs', logBox.innerHTML);
+                        addLog("✅ 更新成功！目前庫存: " + res.totalIPs + " 個 IP | 後端抽樣測速: " + (res.testedIPs || 0) + " 個 → 產生 " + (res.fastIPsCount || 0) + " 個優選 IP", 'info');
+                        if (logBox) sessionStorage.setItem('restore_logs', logBox.innerHTML);
                     }, summaryDelay);
 
                     const reloadDelay = summaryDelay + 2000;
                     setTimeout(() => {
                         location.reload();
-                    }, reloadDelay); 
+                    }, reloadDelay);
                 } else {
-                    addLog('❌ 失敗: '+res.error, 'error'); 
+                    addLog('❌ 失敗: ' + res.error, 'error');
+                    btn.disabled = false; btn.innerText = '🔄 立即更新庫';
                 }
-            } catch(e) { addLog('❌ '+e.message, 'error'); }
-            btn.disabled = false; btn.innerText = '🔄 立即更新庫';
+            } catch (e) {
+                addLog('❌ ' + e.message, 'error');
+                btn.disabled = false; btn.innerText = '🔄 立即更新庫';
+            }
         }
 
         async function startSpeedTest() {
@@ -658,7 +661,7 @@ export async function serveHTML(env, request) {
                 if (res && res.fastIPs && res.fastIPs.length) {
                     targets = JSON.parse(JSON.stringify(res.fastIPs));
                 }
-            } catch(e) {}
+            } catch (e) {}
 
             if (!targets.length) {
                 const ipElements = document.querySelectorAll('.ip-item');
@@ -677,7 +680,7 @@ export async function serveHTML(env, request) {
                 return addLog('❌ 列表中無可用節點，請先點擊「🔄 立即更新庫」獲取後端優選節點', 'error');
             }
 
-            clearLog(); 
+            clearLog();
             const speedtestBtn = document.getElementById('speedtest-btn');
             speedtestBtn.disabled = true;
 
@@ -686,7 +689,7 @@ export async function serveHTML(env, request) {
             const statusText = document.getElementById('status-text');
 
             addLog(\`⚡ 開始對後端優選的 \${targets.length} 個節點進行下載頻寬測速 (單節點 2MB)...\`, 'info');
-            
+
             let finalResults = [];
             const DOWNLOAD_BYTES = 2000000; // 2MB
             let count = 0;
@@ -698,15 +701,18 @@ export async function serveHTML(env, request) {
 
                 try {
                     const start = performance.now();
-                    const res = await fetch(\`/speedtest?ip=\${item.ip}&bytes=\${DOWNLOAD_BYTES}\`);
-                    if (res.ok) {
+                    const res = await fetch(\`/speedtest?ip=\${encodeURIComponent(item.ip)}&bytes=\${DOWNLOAD_BYTES}\`, {
+                        headers: getAuthHeaders()
+                    });
+                    const contentType = res.headers.get('Content-Type') || '';
+                    if (res.ok && contentType.includes('application/octet-stream')) {
                         const blob = await res.blob();
                         const durationSec = (performance.now() - start) / 1000;
                         if (durationSec > 0 && blob.size > 0) {
                             speedMBs = parseFloat(((blob.size / (1024 * 1024)) / durationSec).toFixed(2));
                         }
                     }
-                } catch(e) {
+                } catch (e) {
                     speedMBs = 0;
                 }
 
@@ -728,7 +734,7 @@ export async function serveHTML(env, request) {
                 const colo = item.colo || 'UNK';
                 const cnName = COLO_MAP[colo] ? \` (\${COLO_MAP[colo]})\` : '';
                 const coloDisplay = colo + cnName;
-                const coloStyle = ['HKG','SJC','LAX','TPE'].includes(item.colo) ? 'color:#10b981;font-weight:700;' : '';
+                const coloStyle = ['HKG', 'SJC', 'LAX', 'TPE'].includes(item.colo) ? 'color:#10b981;font-weight:700;' : '';
                 const speedLatClass = item.latency < 200 ? 'speed-fast-bg' : '';
                 const speedDownClass = item.speed >= 10 ? 'speed-fast-bg' : '';
                 const speedDisplay = item.speed ? \`\${item.speed} MB/s\` : '-';
@@ -736,10 +742,10 @@ export async function serveHTML(env, request) {
             });
             document.getElementById('ip-list').innerHTML = newHtml;
 
-            try { 
-                await api('/upload-results', 'POST', { fastIPs: finalResults }); 
-                addLog('✅ 優選結果（已依下載頻寬排序）已同步至雲端 KV'); 
-            } catch(e) {
+            try {
+                await api('/upload-results', 'POST', { fastIPs: finalResults });
+                addLog('✅ 優選結果（已依下載頻寬排序）已同步至雲端 KV');
+            } catch (e) {
                 addLog('⚠️ 同步失敗: ' + e.message, 'error');
             }
 
@@ -748,12 +754,12 @@ export async function serveHTML(env, request) {
             speedtestBtn.disabled = false;
         }
 
-        // 修改：只複製網址本身，不帶 https://
+        // 只複製網址本身，不帶 https://
         function copyApiUrl(type) {
             const host = window.location.host;
             const parts = host.split('.');
-            let subdomainHost = parts.length >= 3 ? (parts[0] = type, parts.join('.')) : type + '.' + host;
-            let url = subdomainHost;
+            const subdomainHost = parts.length >= 3 ? (parts[0] = type, parts.join('.')) : type + '.' + host;
+            const url = subdomainHost;
 
             if (!navigator.clipboard) {
                 const ta = document.createElement('textarea');
@@ -778,10 +784,10 @@ export async function serveHTML(env, request) {
             const modal = document.getElementById('sources-modal');
             const textarea = document.getElementById('sources-textarea');
             if (!modal || !textarea) return;
-            
+
             textarea.value = '讀取中...';
             modal.style.display = 'flex';
-            
+
             try {
                 const res = await api('/cidr-sources');
                 if (res.success && res.urls) {
@@ -797,7 +803,7 @@ export async function serveHTML(env, request) {
         async function saveSources() {
             const textarea = document.getElementById('sources-textarea');
             if (!textarea) return;
-            
+
             const urls = textarea.value.split('\\n').map(u => u.trim()).filter(u => u.length > 0);
             try {
                 const res = await api('/cidr-sources', 'POST', { urls });
