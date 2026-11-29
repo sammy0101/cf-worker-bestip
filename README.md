@@ -61,4 +61,84 @@
 ### 1. 路徑端點總覽
 
 | 路徑 | 方法 | 權限 | 說明 |
-| :--- | :--- | :---
+| :--- | :--- | :--- | :--- |
+| `/` | `GET` | 公開 / 登入後顯示儀表板 | 管理後台介面 |
+| `/fast-ips.txt` | `GET` | 公開 | 後端優選 IP 純文字訂閱（加上 `?format=ip` 僅輸出純 IP） |
+| `/browser-ips.txt` | `GET` | 公開 | 本地優選結果純文字訂閱（加上 `?format=ip` 僅輸出純 IP） |
+| `/ip.txt`、`/ips` | `GET` | 公開 | 完整官方 IP 庫純文字列表 |
+| `/fast-ips`、`/browser-ips`、`/raw` | `GET` | 公開 | 對應之 JSON 格式資料 |
+| `/itdog-data` | `GET` | 公開 | 回傳後端優選 IP 陣列（`{ ips: [...] }`） |
+| `/my-ip` | `GET` | 公開 | 回傳目前訪客 IP 與 Cloudflare 國家／城市／ASN／機房資訊 |
+| `/cidr-sources` | `GET` / `POST` | 讀取公開 / 修改需管理員 | 讀取或儲存動態來源網址清單 |
+| `/update` | `POST` | 需管理員 | 更新完整 IP 庫（`cloudflare_ips`） |
+| `/extract-source-ips` | `POST` | 需管理員 | 分批從指定來源網址抽取並驗證 Cloudflare 官方 IP |
+| `/speedtest` | `GET` | 需管理員 | 測試指定 IP 之延遲（`bytes<=1000`）或下載頻寬（`bytes>1000`） |
+| `/upload-results` | `POST` | 需管理員 | 更新後端優選結果至 `cloudflare_fast_ips` |
+| `/upload-browser-results` | `POST` | 需管理員 | 更新本地優選結果至 `browser_fast_ips` |
+| `/admin-login`、`/admin-logout` | `POST` | 公開 / Session | 管理員登入與登出 |
+| `/admin-status` | `GET` | 公開 | 回傳 `{ hasAdminPassword, hasToken }` |
+| `/admin-token` | `GET` / `POST` | 需管理員 | 檢視或更新 API Token 設定 |
+
+### 2. 自訂子網域 API 設定教學
+
+Cloudflare 預設分配的 `*.workers.dev` 憑證僅支援單層子網域，若需要使用子網域分流功能（例如 `fast.yourdomain.com`），請先將 Worker 綁定您的自訂網域：
+
+1. 登入 Cloudflare 後台，進入 Worker 專案頁面。
+2. 前往 **「Settings（設定）」 -> 「Triggers（觸發器）」 -> 「Custom Domains（自訂網域）」**。
+3. 新增以下自訂網域（依需求選擇）：
+   - `fast.yourdomain.com`（亦支援 `fast-*` 前綴）$\rightarrow$ 回傳後端優選純文字清單
+   - `browser.yourdomain.com`（亦支援 `web.*` 前綴）$\rightarrow$ 回傳本地優選純文字清單
+   - `all.yourdomain.com`（亦支援 `ips.*`、`raw.*` 前綴）$\rightarrow$ 回傳完整官方 IP 庫
+
+在主控台點擊 **「🔌 複製 API 連結 ▼」** 時，系統會自動替換或補上對應的子網域首碼並複製主機名稱（不含 `https://`）：
+
+| 複製按鈕 | 自動生成之子網域 | 對應路徑端點 | 數據來源（KV Key） |
+| :--- | :--- | :--- | :--- |
+| **🚀 複製後端優選 API** | `fast.yourdomain.com` | `/fast-ips.txt` | `cloudflare_fast_ips` |
+| **💻 複製本地優選結果 API** | `browser.yourdomain.com` | `/browser-ips.txt` | `browser_fast_ips` |
+| **📦 複製完整 IP 庫 API** | `all.yourdomain.com` | `/ip.txt` | `cloudflare_ips` |
+
+---
+
+## 🛠️ GitHub Actions 手動部署指南
+
+本專案的 `.github/workflows/deploy.yml` 採用**手動觸發（`workflow_dispatch`）**，避免日常推送文件或合併分支時誤觸線上部署。
+
+### 步驟 1：確認 `wrangler.toml`
+
+```toml
+name = "cf-worker-bestip"
+main = "src/index.js"
+compatibility_date = "2024-03-01"
+
+# KV 命名空間綁定
+[[kv_namespaces]]
+binding = "IP_STORAGE"
+id = "KV_ID_PLACEHOLDER"
+
+# ----------------- 每 6 小時雙階段錯開排程設定 -----------------
+[triggers]
+crons = ["0 */6 * * *", "5 */6 * * *"]
+```
+
+### 步驟 2：在 GitHub 設定 Actions Secrets
+前往 GitHub 專案的 **Settings -> Secrets and variables -> Actions**，新增以下三組 Secrets：
+1. `CLOUDFLARE_API_TOKEN`：具備 Cloudflare Workers 編輯與部署權限的 API Token。
+2. `CLOUDFLARE_ACCOUNT_ID`：您的 Cloudflare 帳戶 ID。
+3. `CF_KV_ID`：您建立的 `IP_STORAGE` KV 命名空間 ID（部署流程會自動替換 `wrangler.toml` 中的 `KV_ID_PLACEHOLDER`）。
+
+### 步驟 3：手動觸發部署
+前往 GitHub 專案頁面的 **Actions -> Deploy Worker -> Run workflow**，選擇分支後點擊執行即可部署至 Cloudflare。
+
+---
+
+## 🔒 敏感資料安全指引
+
+請勿將管理員密碼明文寫入 Git 儲存庫或 `wrangler.toml` 中：
+1. 進入 Cloudflare Dashboard 的 Worker 專案頁面。
+2. 點選 **「Settings（設定）」 -> 「Variables（變數）」**。
+3. 在 **「Environment Variables（環境變數）」** 新增：
+   * **Name**：`ADMIN_PASSWORD`
+   * **Value**：您的自訂管理員密碼
+   * **類型**：務必選擇 **「Encrypt」** 加密儲存。
+4. 點選 **「Save and deploy」** 使設定生效。
