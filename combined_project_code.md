@@ -1,5 +1,5 @@
 # Complete Project Codebase
-Generated on: Sun Nov 29 15:35:20 UTC 2026
+Generated on: Sun Nov 29 15:35:47 UTC 2026
 
 ## File: src/utils.js
 ````js
@@ -900,7 +900,7 @@ export async function serveHTML(env, request) {
 import { serveHTML } from './html.js';
 import { handleCORS, jsonResponse } from './utils.js';
 import { verifyAdmin, handleAdminLogin, handleAdminLogout, handleAdminStatus, handleAdminToken } from './auth.js';
-import { updateAllIPs, autoSpeedTestAndStore, handleSpeedTest, handleUploadResults, handleGetFastIPsText, handleGetBrowserIPsText, handleGetFastIPs, handleGetIPs, handleRawIPs, handleItdogData, handleUserIP, handleGetCidrSources, handleSaveCidrSources } from './ip.js';
+import { updateAllIPs, autoSpeedTestAndStore, handleSpeedTest, handleUploadResults, handleUploadBrowserResults, handleExtractSourceIPs, handleGetFastIPsText, handleGetBrowserIPsText, handleGetFastIPs, handleGetBrowserIPs, handleGetIPs, handleRawIPs, handleItdogData, handleUserIP, handleGetCidrSources, handleSaveCidrSources } from './ip.js';
 import { AUTO_TEST_MAX_IPS, SAFE_SUBREQUEST_LIMIT } from './config.js';
 
 export default {
@@ -924,12 +924,15 @@ export default {
             switch (path) {
                 case '/': return await serveHTML(env, request);
                 case '/update': if (request.method !== 'POST') return jsonResponse({ error: 'Method not allowed' }, 405); return await handleUpdate(env, request);
+                case '/extract-source-ips': if (request.method !== 'POST') return jsonResponse({ error: 'Method not allowed' }, 405); return await handleExtractSourceIPs(env, request);
                 case '/upload-results': if (request.method !== 'POST') return jsonResponse({ error: 'Method not allowed' }, 405); return await handleUploadResults(env, request);
+                case '/upload-browser-results': if (request.method !== 'POST') return jsonResponse({ error: 'Method not allowed' }, 405); return await handleUploadBrowserResults(env, request);
                 case '/ips': return await handleGetIPs(env, request);
                 case '/ip.txt': return await handleGetIPs(env, request);
                 case '/raw': return await handleRawIPs(env, request);
                 case '/fast-ips': return await handleGetFastIPs(env, request);
                 case '/fast-ips.txt': return await handleGetFastIPsText(env, request);
+                case '/browser-ips': return await handleGetBrowserIPs(env, request);
                 case '/browser-ips.txt': return await handleGetBrowserIPsText(env, request);
                 case '/speedtest': return await handleSpeedTest(request, env);
                 case '/itdog-data': return await handleItdogData(env, request);
@@ -968,10 +971,11 @@ async function handleScheduled(env) {
     await autoSpeedTestAndStore(env, uniqueIPs, calcTestLimit(usedSubrequests));
 }
 
+// 退回只更新 IP 庫，不執行後端測速優選
 async function handleUpdate(env, request) {
     if (!await verifyAdmin(request, env)) return jsonResponse({ error: '需要權限' }, 401);
     const start = Date.now();
-    const { uniqueIPs, results, usedSubrequests } = await updateAllIPs(env);
+    const { uniqueIPs, results } = await updateAllIPs(env);
     await env.IP_STORAGE.put('cloudflare_ips', JSON.stringify({
         ips: uniqueIPs,
         lastUpdated: new Date().toISOString(),
@@ -979,14 +983,10 @@ async function handleUpdate(env, request) {
         sources: results
     }));
 
-    const speedTestOutcome = await autoSpeedTestAndStore(env, uniqueIPs, calcTestLimit(usedSubrequests));
-
     return jsonResponse({
         success: true,
         duration: (Date.now() - start) + 'ms',
         totalIPs: uniqueIPs.length,
-        testedIPs: speedTestOutcome ? speedTestOutcome.testedCount : 0,
-        fastIPsCount: speedTestOutcome ? speedTestOutcome.fastIPs.length : 0,
         results: results
     });
 }
