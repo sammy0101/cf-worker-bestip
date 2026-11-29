@@ -1,10 +1,7 @@
 name: Deploy Worker
 
 on:
-  push:
-    branches:
-      - main  # 當推送到 main 分支時觸發自動部署
-  workflow_dispatch:  # 支援在 GitHub 網頁上手動點擊按鈕部署
+  workflow_dispatch:  # 僅支援在 GitHub 網頁上手動點擊按鈕部署
 
 jobs:
   deploy:
