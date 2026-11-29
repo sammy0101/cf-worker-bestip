@@ -55,9 +55,10 @@ export async function serveHTML(env, request) {
 
         .card { background: var(--bg-card); border-radius: var(--radius); padding: 28px; margin-bottom: 24px; border: 1px solid var(--border); box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.01); }
         .card h2 { font-size: 1.05rem; color: var(--text-main); margin-bottom: 20px; display: flex; align-items: center; gap: 8px; font-weight: 700; letter-spacing: -0.02em; }
+        .pane-side .card { padding: 24px 20px 12px 20px; }
         
-        .dashboard-grid { display: grid; grid-template-columns: 1.35fr 1fr; gap: 24px; align-items: start; }
-        @media (max-width: 1024px) { .dashboard-grid { grid-template-columns: 1fr; } }
+        .dashboard-grid { display: grid; grid-template-columns: 1.15fr 1fr; gap: 24px; align-items: start; }
+        @media (max-width: 1120px) { .dashboard-grid { grid-template-columns: 1fr; } }
         
         .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-bottom: 24px; }
         .stat { background: var(--bg-card); padding: 16px 20px; border-radius: var(--radius); border: 1px solid var(--border); text-align: left; display: flex; flex-direction: column; justify-content: space-between; }
@@ -94,12 +95,12 @@ export async function serveHTML(env, request) {
         .tab-btn { flex: 1; padding: 6px 10px; border: none; border-radius: 6px; background: transparent; color: var(--text-sub); font-size: 0.78rem; font-weight: 700; cursor: pointer; transition: all 0.15s; }
         .tab-btn.active { background: var(--bg-card); color: var(--primary); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06); }
 
-        /* 五欄式佈局：機房(110px) | IP位址(1fr) | 延遲(70px) | 速度(85px) | 操作(60px) */
+        /* 五欄式佈局：機房(96px) | IP位址(完整不截斷) | 延遲(56px) | 速度(76px) | 操作(48px) */
         .ip-table-header { 
             display: grid; 
-            grid-template-columns: 110px 1fr 70px 85px 60px; 
-            column-gap: 8px;
-            padding: 10px 16px; 
+            grid-template-columns: 96px minmax(max-content, 1fr) 56px 76px 48px; 
+            column-gap: 6px;
+            padding: 10px 12px; 
             font-size: 0.725rem; 
             font-weight: 700; 
             color: var(--text-sub); 
@@ -121,10 +122,10 @@ export async function serveHTML(env, request) {
         .ip-list { border: 1px solid var(--border); border-bottom-left-radius: var(--radius); border-bottom-right-radius: var(--radius); overflow: hidden; }
         .ip-item { 
             display: grid; 
-            grid-template-columns: 110px 1fr 70px 85px 60px; 
-            column-gap: 8px;
+            grid-template-columns: 96px minmax(max-content, 1fr) 56px 76px 48px; 
+            column-gap: 6px;
             align-items: center; 
-            padding: 10px 16px; 
+            padding: 10px 12px; 
             border-bottom: 1px solid var(--border); 
             background: var(--bg-card); 
             transition: background 0.15s ease; 
@@ -135,7 +136,7 @@ export async function serveHTML(env, request) {
         .ip-info { display: contents; }
         
         .colo-badge { 
-            font-size: 0.8rem; 
+            font-size: 0.78rem; 
             padding: 0; 
             background: transparent; 
             color: var(--text-sub); 
@@ -149,10 +150,10 @@ export async function serveHTML(env, request) {
             text-overflow: ellipsis; 
             letter-spacing: 0.02em; 
         }
-        .ip-address { font-family: monospace; font-weight: 700; font-size: 0.875rem; color: var(--text-main); text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .ip-address { font-family: monospace; font-weight: 700; font-size: 0.825rem; color: var(--text-main); text-align: left; white-space: nowrap; }
         
         .speed-result { 
-            font-size: 0.725rem; 
+            font-size: 0.72rem; 
             padding: 2px 4px; 
             border-radius: 6px; 
             background: var(--bg-inner); 
@@ -253,19 +254,21 @@ export async function serveHTML(env, request) {
             .header { flex-direction: column; align-items: flex-start; gap: 12px; padding-bottom: 16px; margin-bottom: 20px; }
             .header div:last-child { width: 100%; }
             .social-link { display: block; text-align: center; width: 100%; }
-            .card { padding: 20px 16px; margin-bottom: 16px; }
+            .card, .pane-side .card { padding: 20px 16px; margin-bottom: 16px; }
             .stats { grid-template-columns: 1fr; gap: 12px; }
             .stat { padding: 16px; }
             .button-group { gap: 8px; }
             .button { width: 100%; justify-content: center; }
             .dropdown { width: 100%; display: block; }
             .dropdown-content { width: 100%; position: absolute; z-index: 10; }
-            .ip-table-header { grid-template-columns: 72px 1fr 46px 60px 44px; column-gap: 4px; padding: 8px; font-size: 0.675rem; }
-            .ip-item { grid-template-columns: 72px 1fr 46px 60px 44px; column-gap: 4px; padding: 10px 8px; }
-            .ip-address { font-size: 0.775rem; }
-            .colo-badge { font-size: 0.725rem; }
-            .speed-result { font-size: 0.675rem; padding: 2px 2px; }
-            .action-btn { max-width: 44px; font-size: 0.675rem; }
+            .ip-table-header { display: none; }
+            .ip-list { border-top-left-radius: var(--radius); border-top-right-radius: var(--radius); }
+            .ip-item { grid-template-columns: 1fr auto auto auto; row-gap: 6px; column-gap: 6px; padding: 12px; }
+            .ip-info > .ip-address { grid-column: 1 / 4; grid-row: 1; font-size: 0.9rem; }
+            .action-btn { grid-column: 4; grid-row: 1; max-width: 52px; padding: 0 8px; font-size: 0.72rem; justify-self: end; }
+            .ip-info > .colo-badge { grid-column: 1; grid-row: 2; font-size: 0.75rem; }
+            .ip-info > span:nth-child(3) { grid-column: 2; grid-row: 2; min-width: 56px; font-size: 0.7rem; }
+            .ip-info > span:nth-child(4) { grid-column: 3 / 5; grid-row: 2; min-width: 74px; font-size: 0.7rem; }
             .log-box { padding: 12px; height: 160px; }
         }
 
@@ -396,7 +399,7 @@ export async function serveHTML(env, request) {
             </div>
             
             <div class="pane-side">
-                <div class="card" style="padding-bottom: 12px;">
+                <div class="card">
                     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
                         <h2 style="margin-bottom:0;">🏆 優選 IP 列表</h2>
                         <button class="small-btn" onclick="copyAllFastIPs()">📋 複製所有</button>
