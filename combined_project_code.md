@@ -1,5 +1,5 @@
 # Complete Project Codebase
-Generated on: Sun Nov 29 18:19:43 UTC 2026
+Generated on: Sun Nov 29 18:20:02 UTC 2026
 
 ## File: src/utils.js
 ````js
@@ -159,6 +159,7 @@ export async function serveHTML(env, request) {
         .ip-table-header { 
             display: grid; 
             grid-template-columns: 110px 1fr 70px 85px 60px; 
+            column-gap: 8px;
             padding: 10px 16px; 
             font-size: 0.725rem; 
             font-weight: 700; 
@@ -182,6 +183,7 @@ export async function serveHTML(env, request) {
         .ip-item { 
             display: grid; 
             grid-template-columns: 110px 1fr 70px 85px 60px; 
+            column-gap: 8px;
             align-items: center; 
             padding: 10px 16px; 
             border-bottom: 1px solid var(--border); 
@@ -319,8 +321,8 @@ export async function serveHTML(env, request) {
             .button { width: 100%; justify-content: center; }
             .dropdown { width: 100%; display: block; }
             .dropdown-content { width: 100%; position: absolute; z-index: 10; }
-            .ip-table-header { grid-template-columns: 85px 1fr 50px 65px 50px; padding: 8px 10px; font-size: 0.675rem; }
-            .ip-item { grid-template-columns: 85px 1fr 50px 65px 50px; padding: 10px 10px; }
+            .ip-table-header { grid-template-columns: 72px 1fr 46px 60px 44px; column-gap: 4px; padding: 8px; font-size: 0.675rem; }
+            .ip-item { grid-template-columns: 72px 1fr 46px 60px 44px; column-gap: 4px; padding: 10px 8px; }
             .ip-address { font-size: 0.775rem; }
             .colo-badge { font-size: 0.725rem; }
             .speed-result { font-size: 0.675rem; padding: 2px 2px; }
@@ -867,225 +869,6 @@ export async function serveHTML(env, request) {
                         (extractRes.results || []).forEach(item => {
                             if (item.status === 'success') {
                                 addLog(\`➡️ 來源: \${item.name} | 提取: \${item.count} 個\`, 'info');
-                            } else {
-                                addLog(\`❌ 來源: \${item.name} | 失敗: \${item.error}\`, 'error');
-                            }
-                        });
-                        (extractRes.ips || []).forEach(ip => uniquePool.add(ip));
-                    } else {
-                        addLog('❌ 抽取來源失敗: ' + (extractRes.error || '未知錯誤'), 'error');
-                    }
-                    progressFill.style.width = (Math.min(i + batch.length, urls.length) / urls.length * 15) + '%';
-                }
-
-                const pool = Array.from(uniquePool);
-                if (pool.length === 0) {
-                    addLog('❌ 未從來源網址抽取到任何有效 Cloudflare IP', 'error');
-                    statusText.innerText = '';
-                    return;
-                }
-
-                for (let i = pool.length - 1; i > 0; i--) {
-                    const j = Math.floor(Math.random() * (i + 1));
-                    [pool[i], pool[j]] = [pool[j], pool[i]];
-                }
-
-                const targets = pool.slice(0, BROWSER_TEST_MAX_IPS);
-                addLog(\`🚀 已抽取 \${pool.length} 個官方 IP，開始進行本地延遲測試 (\${targets.length} 個)...\`, 'info');
-
-                const latencyResults = [];
-                const PING_BATCH = 10;
-                for (let i = 0; i < targets.length; i += PING_BATCH) {
-                    const batch = targets.slice(i, i + PING_BATCH);
-                    const done = Math.min(i + batch.length, targets.length);
-                    statusText.innerText = \`正在測試延遲: \${done}/\${targets.length} (可用: \${latencyResults.length})\`;
-
-                    const outcomes = await Promise.allSettled(batch.map(async ip => {
-                        const start = performance.now();
-                        const res = await fetch(\`/speedtest?ip=\${encodeURIComponent(ip)}&bytes=1000\`, {
-                            headers: getAuthHeaders()
-                        });
-                        if (!res.ok) return null;
-                        const data = await res.json();
-                        if (!data || !data.success) return null;
-                        return {
-                            ip,
-                            latency: Math.round(performance.now() - start),
-                            colo: data.colo || 'UNK'
-                        };
-                    }));
-
-                    for (const out of outcomes) {
-                        if (out.status === 'fulfilled' && out.value) {
-                            latencyResults.push(out.value);
-                        }
-                    }
-
-                    progressFill.style.width = (15 + (done / targets.length) * 55) + '%';
-                    if (i + PING_BATCH < targets.length) await new Promise(r => setTimeout(r, 40));
-                }
-
-                if (latencyResults.length === 0) {
-                    addLog('❌ 本地延遲測試未發現任何可用節點', 'error');
-                    statusText.innerText = '測速失敗';
-                    return;
-                }
-
-                latencyResults.sort((a, b) => a.latency - b.latency);
-                const topNodes = latencyResults.slice(0, FAST_IP_COUNT);
-                addLog(\`⚡ 延遲篩選完成（可用 \${latencyResults.length} 個），對前 \${topNodes.length} 名進行 2MB 下載頻寬測速...\`, 'info');
-
-                const finalResults = await runDownloadSpeedTests(topNodes, 70, 100);
-
-                cachedLists.browser = finalResults;
-                switchListTab('browser');
-
-                const uploadRes = await api('/upload-browser-results', 'POST', { fastIPs: finalResults });
-                if (uploadRes.success) {
-                    addLog('✅ 本地優選結果（已依下載頻寬排序）已同步至雲端 KV (browser_fast_ips)', 'info');
-                } else {
-                    addLog('⚠️ 同步失敗: ' + (uploadRes.error || '未知錯誤'), 'error');
-                }
-                statusText.innerText = '本地優選完成 (已依下載頻寬排序)';
-            } catch (e) {
-                addLog('❌ 本地優選發生錯誤: ' + e.message, 'error');
-                statusText.innerText = '執行發生錯誤';
-            } finally {
-                setTimeout(() => { progressEl.style.display = 'none'; }, 2000);
-                setTestButtonsDisabled(false);
-            }
-        }
-
-        // 對當前分頁列表（後端優選或本地優選）重新執行 2MB 下載頻寬測速
-        async function startSpeedTest() {
-            const targetTab = activeTab;
-            const endpoint = targetTab === 'browser' ? '/browser-ips' : '/fast-ips';
-            const uploadEndpoint = targetTab === 'browser' ? '/upload-browser-results' : '/upload-results';
-            let targets = [];
-
-            try {
-                const res = await api(endpoint);
-                if (res && res.fastIPs && res.fastIPs.length) {
-                    targets = JSON.parse(JSON.stringify(res.fastIPs));
-                }
-            } catch (e) {}
-
-            if (!targets.length && cachedLists[targetTab] && cachedLists[targetTab].length) {
-                targets = JSON.parse(JSON.stringify(cachedLists[targetTab]));
-            }
-
-            if (!targets.length) {
-                return addLog('❌ 當前分頁無可用節點，請先點擊「💻 本地優選」或等待定時任務產生優選節點', 'error');
-            }
-
-            clearLog();
-            setTestButtonsDisabled(true);
-            const progressEl = document.getElementById('progress');
-            const progressFill = document.getElementById('progress-fill');
-            const statusText = document.getElementById('status-text');
-            progressEl.style.display = 'block';
-            progressFill.style.width = '0%';
-
-            try {
-                const label = targetTab === 'browser' ? '本地優選' : '後端優選';
-                addLog(\`⚡ 開始對「\${label}」的 \${targets.length} 個節點進行下載頻寬測速 (單節點 2MB)...\`, 'info');
-
-                const finalResults = await runDownloadSpeedTests(targets, 0, 100);
-                cachedLists[targetTab] = finalResults;
-                updateTabLabels();
-                renderIPList(finalResults, targetTab);
-
-                const uploadRes = await api(uploadEndpoint, 'POST', { fastIPs: finalResults });
-                if (uploadRes.success) {
-                    addLog(\`✅ \${label}結果（已依下載頻寬排序）已同步至雲端 KV\`, 'info');
-                } else {
-                    addLog('⚠️ 同步失敗: ' + (uploadRes.error || '未知錯誤'), 'error');
-                }
-                statusText.innerText = '測速完成 (已依下載頻寬排序)';
-            } catch (e) {
-                addLog('❌ 測速失敗: ' + e.message, 'error');
-            } finally {
-                setTimeout(() => { progressEl.style.display = 'none'; }, 2000);
-                setTestButtonsDisabled(false);
-            }
-        }
-
-        // 只複製網址本身，不帶 https://
-        function copyApiUrl(type) {
-            const host = window.location.host;
-            const parts = host.split('.');
-            const subdomainHost = parts.length >= 3 ? (parts[0] = type, parts.join('.')) : type + '.' + host;
-            const url = subdomainHost;
-
-            if (!navigator.clipboard) {
-                const ta = document.createElement('textarea');
-                ta.value = url;
-                ta.style.position = 'fixed';
-                document.body.appendChild(ta);
-                ta.select();
-                try {
-                    document.execCommand('copy');
-                    alert('已複製網址: ' + url);
-                } catch (err) {
-                    alert('複製失敗，請手動複製: ' + url);
-                }
-                document.body.removeChild(ta);
-                return;
-            }
-
-            navigator.clipboard.writeText(url).then(() => alert('已複製網址: ' + url)).catch(() => alert('複製失敗'));
-        }
-
-        async function openSourcesModal() {
-            const modal = document.getElementById('sources-modal');
-            const textarea = document.getElementById('sources-textarea');
-            if (!modal || !textarea) return;
-
-            textarea.value = '讀取中...';
-            modal.style.display = 'flex';
-
-            try {
-                const res = await api('/cidr-sources');
-                if (res.success && res.urls) {
-                    textarea.value = res.urls.join('\\n');
-                } else {
-                    textarea.value = '讀取失敗: ' + (res.error || '未知錯誤');
-                }
-            } catch (e) {
-                textarea.value = '讀取發生錯誤: ' + e.message;
-            }
-        }
-
-        async function saveSources() {
-            const textarea = document.getElementById('sources-textarea');
-            if (!textarea) return;
-
-            const urls = textarea.value.split('\\n').map(u => u.trim()).filter(u => u.length > 0);
-            try {
-                const res = await api('/cidr-sources', 'POST', { urls });
-                if (res.success) {
-                    alert('來源網址儲存成功！將在下次更新庫或本地優選時生效。');
-                    document.getElementById('sources-modal').style.display = 'none';
-                } else {
-                    alert('儲存失敗: ' + res.error);
-                }
-            } catch (e) {
-                alert('儲存發生錯誤: ' + e.message);
-            }
-        }
-
-        function resetSourcesToDefault() {
-            if (confirm('確定要載入系統預設的訂閱來源嗎？儲存後將覆蓋您目前的自訂名單。')) {
-                const defaults = ${JSON.stringify(CIDR_SOURCE_URLS)};
-                document.getElementById('sources-textarea').value = defaults.join('\\n');
-            }
-        }
-    </script>
-</body>
-</html>`;
-
-    return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
-}
 
 ````
 
