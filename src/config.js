@@ -1,9 +1,10 @@
 // src/config.js
 
-export const VERSION = "V4.2.3";             // 系統版本號
+export const VERSION = "V4.3.0";             // 系統版本號
 export const FAST_IP_COUNT = 20;             // 優質 IP 數量
 export const AUTO_TEST_MAX_IPS = 45;        // 定時任務測速最大數量 (安全限制在 45 以內)
 export const SAFE_SUBREQUEST_LIMIT = 45;    // 單次執行外部子請求安全硬上限，防止免費方案部署時超過 50 上限
+export const BROWSER_TEST_MAX_IPS = 1000;    // 本地優選瀏覽器抽樣測速最大數量
 
 // IP 來源網址列表 (亞洲優化庫)
 export const CIDR_SOURCE_URLS = [
