@@ -1,5 +1,5 @@
 # Complete Project Codebase
-Generated on: Sun Nov 29 15:53:12 UTC 2026
+Generated on: Sun Nov 29 18:19:04 UTC 2026
 
 ## File: src/utils.js
 ````js
@@ -2019,9 +2019,11 @@ compatibility_date = "2024-03-01"
 binding = "IP_STORAGE"
 id = "KV_ID_PLACEHOLDER"
 
-# ----------------- 每 6 小時定時觸發設定 -----------------
+# ----------------- 每 6 小時雙階段錯開排程設定 -----------------
+# 0 */6 * * * : 專責更新完整 IP 庫 (cloudflare_ips)
+# 5 */6 * * * : 專責抽樣 45 個節點測速並寫入後端優選清單 (cloudflare_fast_ips)
 [triggers]
-crons = ["0 */6 * * *"]  # 每 6 小時整點自動執行一次 (非常安全且節省額度的設定)
+crons = ["0 */6 * * *", "5 */6 * * *"]
 
 ````
 
