@@ -95,10 +95,10 @@ export async function serveHTML(env, request) {
         .tab-btn { flex: 1; padding: 6px 10px; border: none; border-radius: 6px; background: transparent; color: var(--text-sub); font-size: 0.78rem; font-weight: 700; cursor: pointer; transition: all 0.15s; }
         .tab-btn.active { background: var(--bg-card); color: var(--primary); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06); }
 
-        /* 五欄式佈局：機房(96px) | IP位址(完整不截斷) | 延遲(56px) | 速度(76px) | 操作(48px) */
+        /* 五欄等比彈性佈局：防止寬螢幕右側留白過大，同時保證 IP 完整不截斷 */
         .ip-table-header { 
             display: grid; 
-            grid-template-columns: 96px minmax(max-content, 1fr) 56px 76px 48px; 
+            grid-template-columns: minmax(92px, 1.1fr) minmax(max-content, 1.25fr) minmax(56px, 0.65fr) minmax(76px, 0.85fr) minmax(48px, 0.55fr); 
             column-gap: 6px;
             padding: 10px 12px; 
             font-size: 0.725rem; 
@@ -122,7 +122,7 @@ export async function serveHTML(env, request) {
         .ip-list { border: 1px solid var(--border); border-bottom-left-radius: var(--radius); border-bottom-right-radius: var(--radius); overflow: hidden; }
         .ip-item { 
             display: grid; 
-            grid-template-columns: 96px minmax(max-content, 1fr) 56px 76px 48px; 
+            grid-template-columns: minmax(92px, 1.1fr) minmax(max-content, 1.25fr) minmax(56px, 0.65fr) minmax(76px, 0.85fr) minmax(48px, 0.55fr); 
             column-gap: 6px;
             align-items: center; 
             padding: 10px 12px; 
@@ -154,7 +154,7 @@ export async function serveHTML(env, request) {
         
         .speed-result { 
             font-size: 0.72rem; 
-            padding: 2px 4px; 
+            padding: 2px 6px; 
             border-radius: 6px; 
             background: var(--bg-inner); 
             text-align: center; 
@@ -165,7 +165,10 @@ export async function serveHTML(env, request) {
             width: 100%; 
             display: block; 
             box-sizing: border-box;
+            justify-self: center;
         }
+        .ip-info > span:nth-child(3) { max-width: 68px; }
+        .ip-info > span:nth-child(4) { max-width: 88px; }
         .speed-fast-bg { background: rgba(16, 185, 129, 0.08); color: #065f46; border-color: rgba(16, 185, 129, 0.15); } 
         
         .action-btn {
@@ -267,8 +270,8 @@ export async function serveHTML(env, request) {
             .ip-info > .ip-address { grid-column: 1 / 4; grid-row: 1; font-size: 0.9rem; }
             .action-btn { grid-column: 4; grid-row: 1; max-width: 52px; padding: 0 8px; font-size: 0.72rem; justify-self: end; }
             .ip-info > .colo-badge { grid-column: 1; grid-row: 2; font-size: 0.75rem; }
-            .ip-info > span:nth-child(3) { grid-column: 2; grid-row: 2; min-width: 56px; font-size: 0.7rem; }
-            .ip-info > span:nth-child(4) { grid-column: 3 / 5; grid-row: 2; min-width: 74px; font-size: 0.7rem; }
+            .ip-info > span:nth-child(3) { grid-column: 2; grid-row: 2; min-width: 56px; max-width: none; font-size: 0.7rem; }
+            .ip-info > span:nth-child(4) { grid-column: 3 / 5; grid-row: 2; min-width: 74px; max-width: none; font-size: 0.7rem; }
             .log-box { padding: 12px; height: 160px; }
         }
 
